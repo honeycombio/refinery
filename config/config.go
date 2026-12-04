@@ -208,6 +208,22 @@ func WithRulesData(in configData) ReloadedConfigDataOption {
 	}
 }
 
+// MaskAPIKey returns a form of the key that is safe to write to logs.
+//
+// A 64-character ingest key ("hc<region><type>_...") is a 32-character key ID
+// followed by a 32-character secret, so the ID can be logged and still
+// identifies the key. Any other key has no separate ID, so only its last four
+// characters are kept.
+func MaskAPIKey(key string) string {
+	if len(key) == 64 && key[:2] == "hc" && key[5] == '_' {
+		return key[:32]
+	}
+	if len(key) < 8 {
+		return "****"
+	}
+	return "****" + key[len(key)-4:]
+}
+
 func IsLegacyAPIKey(key string) bool {
 	keyLen := len(key)
 

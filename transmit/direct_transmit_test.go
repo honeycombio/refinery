@@ -356,7 +356,8 @@ func TestDirectTransmissionErrorHandling(t *testing.T) {
 		for _, event := range mockLogger.Events {
 			if errorMsg, ok := event.Fields["error"].(string); ok && strings.Contains(errorMsg, "APIKey was rejected") {
 				unauthorizedFound = true
-				assert.Equal(t, "invalid-key", event.Fields["api_key"])
+				assert.Equal(t, config.MaskAPIKey("invalid-key"), event.Fields["api_key"])
+				assert.NotContains(t, event.Fields["api_key"], "invalid-key")
 				break
 			}
 		}
