@@ -1362,6 +1362,41 @@ func TestIsLegacyKey(t *testing.T) {
 	}
 }
 
+func TestMaskAPIKey(t *testing.T) {
+	const keyID = "hcaik_01jxd1pwwwdbeswfs4vpph0mkc"
+	const secret = "q7w8e9r0t1y2u3i4o5p6a7s8d9f0g1h2"
+	const classicID = "hcaic_01jxd1pwwwdbeswfs4vpph0mkc"
+	testCases := []struct {
+		name     string
+		key      string
+		expected string
+		// secret is the part of the key that must never appear in the output.
+		secret string
+	}{
+		{name: "ingest key keeps only the key ID", key: keyID + secret, expected: keyID, secret: secret},
+		{name: "classic ingest key keeps only the key ID", key: classicID + secret, expected: classicID, secret: secret},
+		{name: "legacy 32-char key keeps last four", key: "a1b2c3d4e5f67890abcdef1234567890", expected: "****7890"},
+		{name: "E&S key keeps last four", key: "abc123DEF456ghi789jklm", expected: "****jklm"},
+		{name: "64 chars without ingest prefix keeps last four", key: strings.Repeat("x", 60) + "wxyz", expected: "****wxyz"},
+		{name: "63 chars is not an ingest key", key: (keyID + secret)[:63], expected: "****0g1h"},
+		{name: "65 chars is not an ingest key", key: keyID + secret + "z", expected: "****1h2z"},
+		{name: "trailing space is not an ingest key", key: keyID + secret + " ", expected: "****1h2 "},
+		{name: "64 chars with the underscore in the wrong place", key: "hcaik-" + keyID[6:] + secret, expected: "****g1h2"},
+		{name: "short key is fully masked", key: "abc1234", expected: "****"},
+		{name: "empty key", key: "", expected: "****"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := config.MaskAPIKey(tc.key)
+			assert.Equal(t, tc.expected, got)
+			if tc.secret != "" {
+				assert.NotContains(t, got, tc.secret, "masked key must not contain the secret")
+			}
+		})
+	}
+}
+
 func TestGetKeyFields(t *testing.T) {
 	tests := []struct {
 		name                  string
