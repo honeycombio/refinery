@@ -616,7 +616,7 @@ func (d *DirectTransmission) sendBatch(wholeBatch []*types.Event) {
 
 			// Special handling for unauthorized responses
 			if resp.StatusCode == http.StatusUnauthorized {
-				d.Logger.Error().WithString("api_key", apiKey).Logf("APIKey was rejected. Please verify APIKey is correct.")
+				d.Logger.Error().WithString("api_key", config.MaskAPIKey(apiKey)).Logf("APIKey was rejected. Please verify APIKey is correct.")
 			}
 
 			for _, ev := range subBatch {
