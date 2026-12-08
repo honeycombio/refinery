@@ -927,6 +927,72 @@ func TestEnvironmentCache(t *testing.T) {
 		assert.Equal(t, int32(maxConcurrentLookups), peak.Load())
 	})
 
+	t.Run("keeps serving an expired item while /1/auth is unavailable", func(t *testing.T) {
+		var calls atomic.Int32
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
+			if calls.Add(1) == 1 {
+				return authData{}, retryableLookupError{errors.New("503")}
+			}
+			return authData{environment: "new"}, nil
+		})
+		cache.addItem("key", authData{environment: "old"}, -time.Second)
+
+		// The first get starts a refresh, which fails. Until its retry delay
+		// passes, nothing asks /1/auth again and every caller still gets the
+		// old value.
+		_, err := cache.get("key")
+		require.NoError(t, err)
+		assert.Eventually(t, func() bool {
+			cache.mutex.RLock()
+			defer cache.mutex.RUnlock()
+			return !cache.items["key"].retryAt.IsZero()
+		}, time.Second, time.Millisecond)
+		for range 20 {
+			val, err := cache.get("key")
+			require.NoError(t, err)
+			assert.Equal(t, "old", val.environment)
+		}
+		assert.Equal(t, int32(1), calls.Load())
+	})
+
+	t.Run("retries a failed refresh once its delay has passed", func(t *testing.T) {
+		var calls atomic.Int32
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
+			if calls.Add(1) == 1 {
+				return authData{}, retryableLookupError{rateLimitedError{errors.New("429"), 50 * time.Millisecond}}
+			}
+			return authData{environment: "new"}, nil
+		})
+		cache.addItem("key", authData{environment: "old"}, -time.Second)
+
+		assert.Eventually(t, func() bool {
+			val, err := cache.get("key")
+			return err == nil && val.environment == "new"
+		}, time.Second, 10*time.Millisecond)
+	})
+
+	t.Run("serves an item too old for a refresh when /1/auth is unavailable", func(t *testing.T) {
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
+			return authData{}, retryableLookupError{errors.New("503")}
+		})
+		cache.addItem("key", authData{environment: "old"}, -(maxStaleAge + time.Minute))
+
+		val, err := cache.get("key")
+		require.NoError(t, err)
+		assert.Equal(t, "old", val.environment)
+	})
+
+	t.Run("stops serving an expired item after maxStaleOnError", func(t *testing.T) {
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
+			return authData{}, retryableLookupError{errors.New("503")}
+		})
+		cache.addItem("key", authData{environment: "old"}, -(maxStaleOnError + time.Second))
+
+		_, err := cache.get("key")
+		require.Error(t, err)
+		assert.NotContains(t, cache.items, "key")
+	})
+
 	t.Run("spreads the lifetimes of entries stored together", func(t *testing.T) {
 		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
 			return authData{}, nil

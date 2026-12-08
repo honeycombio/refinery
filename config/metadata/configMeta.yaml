@@ -1848,6 +1848,10 @@ groups:
           value applies to entries stored after the reload; existing entries
           keep their current expiry.
 
+          If Honeycomb cannot be reached to renew an entry, or answers with a
+          429 or a 5xx, Refinery keeps using the expired entry for up to 10
+          minutes. An answer that rejects the key ends its entry right away.
+
       - name: CompressPeerCommunication
         type: defaulttrue
         default: true
