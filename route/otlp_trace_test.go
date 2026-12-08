@@ -151,7 +151,7 @@ func TestOTLPHandler(t *testing.T) {
 		zstdDecoder: zstdDecoder,
 		// Some test cases trigger cache lookups, so provide a cache with a lookup function
 		// that will stand in for /1/auth.
-		environmentCache: newEnvironmentCache(time.Second, func(key string) (authData, error) {
+		environmentCache: newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 			switch key {
 			case migratedClassicAPIKey:
 				return authData{environment: migratedEnvName}, nil

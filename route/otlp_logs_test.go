@@ -63,7 +63,7 @@ func TestLogsOTLPHandler(t *testing.T) {
 		},
 		Logger:      logger,
 		zstdDecoder: zstdDecoder,
-		environmentCache: newEnvironmentCache(time.Second, func(key string) (authData, error) {
+		environmentCache: newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 			switch key {
 			case migratedClassicAPIKey:
 				return authData{environment: migratedEnvName}, nil
