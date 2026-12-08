@@ -1053,6 +1053,52 @@ func TestLookupEnvironmentFailureIsRetryable(t *testing.T) {
 	}
 }
 
+// Operators watch these to tell a slow or failing /1/auth from a busy one, so
+// each lookup must land in exactly one outcome counter.
+func TestTimedLookupEnvironmentRecordsOutcome(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		counter string
+	}{
+		{name: "identified", status: http.StatusOK, counter: environmentLookupOK},
+		{name: "rejected", status: http.StatusUnauthorized, counter: environmentLookupRejected},
+		{name: "rate limited", status: http.StatusTooManyRequests, counter: environmentLookupUnavailable},
+		{name: "server error", status: http.StatusServiceUnavailable, counter: environmentLookupUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				if tt.status == http.StatusOK {
+					w.Write([]byte(`{"id":"kid","environment":{"name":"env"}}`))
+				}
+			}))
+			defer server.Close()
+
+			m := &metrics.MockMetrics{}
+			m.Start()
+			router := &Router{
+				Config:      &config.MockConfig{GetHoneycombAPIVal: server.URL},
+				Logger:      &logger.MockLogger{},
+				Metrics:     m,
+				proxyClient: server.Client(),
+			}
+			_, _ = router.timedLookupEnvironment("some-key")
+
+			assert.Equal(t, 1, m.GetHistogramCount(environmentLookupDuration))
+			for _, counter := range []string{environmentLookupOK, environmentLookupRejected, environmentLookupUnavailable} {
+				want := float64(0)
+				if counter == tt.counter {
+					want = 1
+				}
+				got, _ := m.Get(counter)
+				assert.Equal(t, want, got, counter)
+			}
+		})
+	}
+}
+
 func TestSetOTLPEnvironmentNameLogsLookupFailure(t *testing.T) {
 	l := &logger.MockLogger{}
 	router := &Router{

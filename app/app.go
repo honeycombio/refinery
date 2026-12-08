@@ -73,6 +73,7 @@ func (a *App) Start() error {
 	// launch our main routers to listen for incoming event traffic from both peers
 	// and external sources
 	a.IncomingRouter.LnS()
+	a.PeerRouter.ShareEnvironmentCache(&a.IncomingRouter)
 	a.PeerRouter.LnS()
 
 	// only enable the opamp agent if it's configured

@@ -124,6 +124,13 @@ func (i *iopLogger) Error() logger.Entry {
 	return i.Logger.Error().WithField("router_iop", i.incomingOrPeer)
 }
 
+// ShareEnvironmentCache makes r use the environment cache of other, which must
+// already be listening, so that the two routers look up each API key once
+// between them instead of once each.
+func (r *Router) ShareEnvironmentCache(other *Router) {
+	r.environmentCache = other.environmentCache
+}
+
 func (r *Router) SetVersion(ver string) {
 	r.versionStr = ver
 }
@@ -229,7 +236,13 @@ func (r *Router) LnS() {
 		Timeout:   time.Second * 10,
 		Transport: r.HTTPTransport,
 	}
-	r.environmentCache = newEnvironmentCache(r.Config.GetEnvironmentCacheTTL(), r.lookupEnvironment)
+	// The peer router shares the incoming router's cache, see ShareEnvironmentCache.
+	if r.environmentCache == nil {
+		for _, metric := range environmentLookupMetrics {
+			r.Metrics.Register(metric)
+		}
+		r.environmentCache = newEnvironmentCache(r.Config.GetEnvironmentCacheTTL(), r.timedLookupEnvironment)
+	}
 
 	var err error
 	r.zstdDecoder, err = makeDecoders(0)
@@ -1320,6 +1333,52 @@ func (r *Router) getKeyID(apiKey string) string {
 	}
 	data, _ := r.environmentCache.get(apiKey)
 	return data.keyID
+}
+
+const (
+	environmentLookupDuration    = "environment_lookup_duration_ms"
+	environmentLookupOK          = "environment_lookup_ok"
+	environmentLookupRejected    = "environment_lookup_rejected"
+	environmentLookupUnavailable = "environment_lookup_unavailable"
+
+	// slowEnvironmentLookup is how long a lookup takes before it is logged.
+	slowEnvironmentLookup = time.Second
+)
+
+var environmentLookupMetrics = []metrics.Metadata{
+	{Name: environmentLookupDuration, Type: metrics.Histogram, Unit: metrics.Milliseconds, Description: "the time taken by each /1/auth lookup of an API key"},
+	{Name: environmentLookupOK, Type: metrics.Counter, Unit: metrics.Dimensionless, Description: "the number of /1/auth lookups that identified the API key"},
+	{Name: environmentLookupRejected, Type: metrics.Counter, Unit: metrics.Dimensionless, Description: "the number of /1/auth lookups that failed in a way retrying will not fix, such as a 401 for the API key"},
+	{Name: environmentLookupUnavailable, Type: metrics.Counter, Unit: metrics.Dimensionless, Description: "the number of /1/auth lookups that got no answer, a 429 or a 5xx, and may succeed if tried again"},
+}
+
+// timedLookupEnvironment is lookupEnvironment with its duration and outcome
+// recorded, and a log entry when it is slow.
+func (r *Router) timedLookupEnvironment(apiKey string) (authData, error) {
+	start := time.Now()
+	data, err := r.lookupEnvironment(apiKey)
+	elapsed := time.Since(start)
+
+	r.Metrics.Histogram(environmentLookupDuration, float64(elapsed)/float64(time.Millisecond))
+	outcome := "ok"
+	var retryable retryableLookupError
+	switch {
+	case err == nil:
+		r.Metrics.Increment(environmentLookupOK)
+	case errors.As(err, &retryable):
+		outcome = "unavailable"
+		r.Metrics.Increment(environmentLookupUnavailable)
+	default:
+		outcome = "rejected"
+		r.Metrics.Increment(environmentLookupRejected)
+	}
+	if elapsed >= slowEnvironmentLookup {
+		r.Logger.Warn().
+			WithField("duration_ms", elapsed.Milliseconds()).
+			WithString("outcome", outcome).
+			Logf("slow environment lookup")
+	}
+	return data, err
 }
 
 func (r *Router) lookupEnvironment(apiKey string) (authData, error) {
