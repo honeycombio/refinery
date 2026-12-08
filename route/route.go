@@ -1113,6 +1113,12 @@ const maxConcurrentLookups = 10
 // fresh lookup instead.
 const maxStaleAge = time.Minute
 
+// maxStaleOnError is how long past its expiry an entry may still be served when
+// the lookup that would renew it fails in a way that may pass, such as a 429 or
+// a 5xx. It is the longest a key that /1/auth would now reject stays usable
+// because /1/auth is unavailable.
+const maxStaleOnError = 10 * time.Minute
+
 // environmentCache remembers what /1/auth says about each API key. It never
 // holds its lock during a lookup: concurrent callers for one key share a single
 // lookup, and an expired entry is served while a background lookup replaces it.
@@ -1159,20 +1165,23 @@ func newEnvironmentCache(ttl func() time.Duration, getFn func(string) (authData,
 type cacheItem struct {
 	expiresAt  time.Time
 	staleUntil time.Time
-	value      authData
+	// retryAt is when a failed renewal may be tried again.
+	retryAt time.Time
+	value   authData
 }
 
 // get returns the cached value for key. A miss waits for a lookup. An entry that
 // expired less than maxStaleAge ago is returned right away while a background
 // lookup replaces it, so a busy key never waits on the /1/auth call that renews
-// it.
+// it. If that lookup fails in a way that may pass, the entry keeps being
+// served, for up to maxStaleOnError past its expiry.
 func (c *environmentCache) get(key string) (authData, error) {
 	c.mutex.RLock()
 	item, ok := c.items[key]
 	c.mutex.RUnlock()
 
 	if now := time.Now(); ok && now.Before(item.staleUntil) {
-		if !now.Before(item.expiresAt) {
+		if !now.Before(item.expiresAt) && !now.Before(item.retryAt) {
 			// Only the first caller starts the lookup; the rest join it and
 			// discard the result.
 			c.lookups.DoChan(key, func() (any, error) { return c.lookup(key) })
@@ -1182,16 +1191,24 @@ func (c *environmentCache) get(key string) (authData, error) {
 
 	val, err, _ := c.lookups.Do(key, func() (any, error) { return c.lookup(key) })
 	if err != nil {
+		// The lookup keeps an entry it may still serve when it fails.
+		c.mutex.RLock()
+		item, ok = c.items[key]
+		c.mutex.RUnlock()
+		if ok && time.Now().Before(item.staleUntil) {
+			return item.value, nil
+		}
 		return authData{}, err
 	}
 	return val.(authData), nil
 }
 
-// lookup asks getFn about key and stores the answer. A failed lookup removes
-// the entry, so a key that /1/auth no longer accepts is not served from the
-// cache. A key that /1/auth rate limited is not asked about again until its
-// Retry-After has passed. It runs inside the singleflight group, one call per
-// key at a time.
+// lookup asks getFn about key and stores the answer. A key that /1/auth rate
+// limited is not asked about again until its Retry-After has passed. A failure
+// that may pass keeps the entry, if it expired less than maxStaleOnError ago,
+// and delays the next try. Any other failure removes the entry, so a key that
+// /1/auth no longer accepts is not served from the cache. It runs inside the
+// singleflight group, one call per key at a time.
 func (c *environmentCache) lookup(key string) (any, error) {
 	// A lookup that finished after the caller missed has already stored its
 	// answer.
@@ -1213,8 +1230,18 @@ func (c *environmentCache) lookup(key string) (any, error) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 	if err != nil {
-		delete(c.items, key)
 		c.rememberRateLimit(key, err)
+		var retryable retryableLookupError
+		if now := time.Now(); ok && errors.As(err, &retryable) && now.Before(item.expiresAt.Add(maxStaleOnError)) {
+			c.items[key] = &cacheItem{
+				expiresAt:  item.expiresAt,
+				staleUntil: item.expiresAt.Add(maxStaleOnError),
+				retryAt:    now.Add(retryDelay(err)),
+				value:      item.value,
+			}
+		} else {
+			delete(c.items, key)
+		}
 		return authData{}, err
 	}
 	delete(c.failures, key)
@@ -1266,12 +1293,6 @@ func (c *environmentCache) rememberRateLimit(key string, err error) {
 	if !errors.As(err, &retryable) || !errors.As(err, &limited) || len(key) > maxFailureKeyLength {
 		return
 	}
-	wait := limited.retryAfter
-	if wait == 0 {
-		wait = defaultRetryAfter
-	}
-	wait = min(wait, maxRetryAfter)
-
 	if len(c.failures) >= maxRememberedFailures {
 		now := time.Now()
 		for k, f := range c.failures {
@@ -1283,7 +1304,17 @@ func (c *environmentCache) rememberRateLimit(key string, err error) {
 			return
 		}
 	}
-	c.failures[key] = rateLimitedFailure{err: retryable, until: time.Now().Add(wait)}
+	c.failures[key] = rateLimitedFailure{err: retryable, until: time.Now().Add(retryDelay(err))}
+}
+
+// retryDelay is how long to leave a key alone after a lookup failed with err:
+// what /1/auth asked for if it asked, otherwise defaultRetryAfter.
+func retryDelay(err error) time.Duration {
+	var limited rateLimitedError
+	if errors.As(err, &limited) && limited.retryAfter > 0 {
+		return min(limited.retryAfter, maxRetryAfter)
+	}
+	return defaultRetryAfter
 }
 
 // ttlJitter is the fraction by which the lifetime of each entry varies, so
