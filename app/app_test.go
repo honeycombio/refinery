@@ -63,6 +63,9 @@ type testAPIServer struct {
 	events []*types.Event
 	mutex  sync.RWMutex
 	cfg    *config.MockConfig
+
+	// authCalls counts requests to /1/auth.
+	authCalls atomic.Int32
 }
 
 func newTestAPIServer(t testing.TB) *testAPIServer {
@@ -75,6 +78,10 @@ func newTestAPIServer(t testing.TB) *testAPIServer {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/1/batch/", server.handleBatch)
+	mux.HandleFunc("/1/auth", func(w http.ResponseWriter, r *http.Request) {
+		server.authCalls.Add(1)
+		w.Write([]byte(`{"id":"kid","environment":{"name":"test"}}`))
+	})
 
 	server.server = httptest.NewServer(mux)
 	t.Cleanup(server.server.Close)
@@ -935,6 +942,40 @@ func TestAppIntegrationWithNonLegacyKey(t *testing.T) {
 	assert.Equal(t, int64(1), events[0].Data.Get(types.MetaRefineryOriginalSampleRate))
 
 	err = startstop.Stop(graph.Objects(), nil)
+	assert.NoError(t, err)
+}
+
+// The incoming and peer routers each used to keep their own environment cache,
+// so a key seen by both was looked up twice.
+func TestAppIntegrationSharesEnvironmentCache(t *testing.T) {
+	t.Parallel()
+	port := 10900
+	redisDB := 4
+
+	testServer := newTestAPIServer(t)
+	cfg := defaultConfig(port, redisDB, testServer.server.URL)
+	cfg.EnvironmentCacheTTL = time.Hour
+	_, graph := newStartedApp(t, nil, nil, cfg)
+
+	// the incoming port, then the peer port
+	for _, p := range []int{port, port + 1} {
+		req := httptest.NewRequest(
+			"POST",
+			fmt.Sprintf("http://localhost:%d/1/batch/dataset", p),
+			strings.NewReader(`[{"data":{"trace.trace_id":"1","foo":"bar"}}]`),
+		)
+		req.Header.Set("X-Honeycomb-Team", nonLegacyAPIKey)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := http.DefaultTransport.RoundTrip(req)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		resp.Body.Close()
+	}
+
+	assert.Equal(t, int32(1), testServer.authCalls.Load())
+
+	err := startstop.Stop(graph.Objects(), nil)
 	assert.NoError(t, err)
 }
 
