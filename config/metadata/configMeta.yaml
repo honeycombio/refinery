@@ -1843,6 +1843,11 @@ groups:
           you have a very large number of environments, then you may want to
           increase this value.
 
+          Refinery varies the lifetime of each entry by up to 10% either way, so
+          that keys first seen together do not all expire together. A changed
+          value applies to entries stored after the reload; existing entries
+          keep their current expiry.
+
       - name: CompressPeerCommunication
         type: defaulttrue
         default: true

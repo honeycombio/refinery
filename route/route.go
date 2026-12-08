@@ -10,6 +10,7 @@ import (
 	"html"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -241,7 +242,7 @@ func (r *Router) LnS() {
 		for _, metric := range environmentLookupMetrics {
 			r.Metrics.Register(metric)
 		}
-		r.environmentCache = newEnvironmentCache(r.Config.GetEnvironmentCacheTTL(), r.timedLookupEnvironment)
+		r.environmentCache = newEnvironmentCache(r.Config.GetEnvironmentCacheTTL, r.timedLookupEnvironment)
 	}
 
 	var err error
@@ -1116,9 +1117,13 @@ const maxStaleAge = time.Minute
 // holds its lock during a lookup: concurrent callers for one key share a single
 // lookup, and an expired entry is served while a background lookup replaces it.
 type environmentCache struct {
-	mutex   sync.RWMutex
-	items   map[string]*cacheItem
-	ttl     time.Duration
+	mutex sync.RWMutex
+	items map[string]*cacheItem
+	// failures remembers the keys /1/auth rate limited, until they may retry.
+	failures map[string]rateLimitedFailure
+	// ttl is read when an entry is stored, so a reloaded TTL applies to every
+	// entry stored after the reload.
+	ttl     func() time.Duration
 	getFn   func(string) (authData, error)
 	lookups singleflight.Group
 	slots   chan struct{}
@@ -1129,18 +1134,23 @@ type environmentCache struct {
 // environment name, and the key ID will be empty in the cached authData.
 // This method exists for backward compatibility with tests.
 func (r *Router) SetEnvironmentCache(ttl time.Duration, getFn func(string) (string, error)) {
-	r.environmentCache = newEnvironmentCache(ttl, func(key string) (authData, error) {
+	r.environmentCache = newEnvironmentCache(fixedTTL(ttl), func(key string) (authData, error) {
 		env, err := getFn(key)
 		return authData{environment: env}, err
 	})
 }
 
-func newEnvironmentCache(ttl time.Duration, getFn func(string) (authData, error)) *environmentCache {
+func fixedTTL(ttl time.Duration) func() time.Duration {
+	return func() time.Duration { return ttl }
+}
+
+func newEnvironmentCache(ttl func() time.Duration, getFn func(string) (authData, error)) *environmentCache {
 	return &environmentCache{
-		items: make(map[string]*cacheItem),
-		ttl:   ttl,
-		getFn: getFn,
-		slots: make(chan struct{}, maxConcurrentLookups),
+		items:    make(map[string]*cacheItem),
+		failures: make(map[string]rateLimitedFailure),
+		ttl:      ttl,
+		getFn:    getFn,
+		slots:    make(chan struct{}, maxConcurrentLookups),
 	}
 }
 
@@ -1179,15 +1189,21 @@ func (c *environmentCache) get(key string) (authData, error) {
 
 // lookup asks getFn about key and stores the answer. A failed lookup removes
 // the entry, so a key that /1/auth no longer accepts is not served from the
-// cache. It runs inside the singleflight group, one call per key at a time.
+// cache. A key that /1/auth rate limited is not asked about again until its
+// Retry-After has passed. It runs inside the singleflight group, one call per
+// key at a time.
 func (c *environmentCache) lookup(key string) (any, error) {
 	// A lookup that finished after the caller missed has already stored its
 	// answer.
 	c.mutex.RLock()
 	item, ok := c.items[key]
+	failure, limited := c.failures[key]
 	c.mutex.RUnlock()
 	if ok && time.Now().Before(item.expiresAt) {
 		return item.value, nil
+	}
+	if limited && time.Now().Before(failure.until) {
+		return authData{}, failure.errorNow()
 	}
 
 	c.slots <- struct{}{}
@@ -1198,10 +1214,84 @@ func (c *environmentCache) lookup(key string) (any, error) {
 	defer c.mutex.Unlock()
 	if err != nil {
 		delete(c.items, key)
+		c.rememberRateLimit(key, err)
 		return authData{}, err
 	}
-	c.addItem(key, val, c.ttl)
+	delete(c.failures, key)
+	c.addItem(key, val, jitterTTL(c.ttl()))
 	return val, nil
+}
+
+const (
+	// defaultRetryAfter is how long to leave a rate limited key alone when
+	// /1/auth does not say.
+	defaultRetryAfter = 5 * time.Second
+	// maxRetryAfter limits how long a key is left alone, whatever /1/auth says.
+	maxRetryAfter = time.Minute
+	// maxRememberedFailures and maxFailureKeyLength keep unique or oversized
+	// keys from growing the failure map without bound.
+	maxRememberedFailures = 10_000
+	maxFailureKeyLength   = 128
+)
+
+// rateLimitedError is a lookup failure that /1/auth gave with a 429.
+type rateLimitedError struct {
+	error
+	// retryAfter is how long /1/auth asked senders to wait, or zero if it did
+	// not say.
+	retryAfter time.Duration
+}
+
+func (e rateLimitedError) Unwrap() error { return e.error }
+
+type rateLimitedFailure struct {
+	err   retryableLookupError
+	until time.Time
+}
+
+// errorNow returns the remembered error with the time left until the key may be
+// asked about again.
+func (f rateLimitedFailure) errorNow() error {
+	var rl rateLimitedError
+	errors.As(f.err, &rl)
+	rl.retryAfter = max(time.Until(f.until), 0)
+	return retryableLookupError{rl}
+}
+
+// rememberRateLimit records when key may be looked up again if err is a 429.
+// The caller must hold the write lock.
+func (c *environmentCache) rememberRateLimit(key string, err error) {
+	var retryable retryableLookupError
+	var limited rateLimitedError
+	if !errors.As(err, &retryable) || !errors.As(err, &limited) || len(key) > maxFailureKeyLength {
+		return
+	}
+	wait := limited.retryAfter
+	if wait == 0 {
+		wait = defaultRetryAfter
+	}
+	wait = min(wait, maxRetryAfter)
+
+	if len(c.failures) >= maxRememberedFailures {
+		now := time.Now()
+		for k, f := range c.failures {
+			if !now.Before(f.until) {
+				delete(c.failures, k)
+			}
+		}
+		if len(c.failures) >= maxRememberedFailures {
+			return
+		}
+	}
+	c.failures[key] = rateLimitedFailure{err: retryable, until: time.Now().Add(wait)}
+}
+
+// ttlJitter is the fraction by which the lifetime of each entry varies, so
+// entries stored together do not all expire, and get looked up again, together.
+const ttlJitter = 0.1
+
+func jitterTTL(ttl time.Duration) time.Duration {
+	return ttl + time.Duration((rand.Float64()*2-1)*ttlJitter*float64(ttl))
 }
 
 // addItem create a new cache entry in the environment cache.
@@ -1381,6 +1471,19 @@ func (r *Router) timedLookupEnvironment(apiKey string) (authData, error) {
 	return data, err
 }
 
+// parseRetryAfter reads a Retry-After header, which is a number of seconds or an
+// HTTP date. It returns zero when the header is missing, malformed, or in the
+// past.
+func parseRetryAfter(header string, now time.Time) time.Duration {
+	if secs, err := strconv.Atoi(strings.TrimSpace(header)); err == nil {
+		return time.Duration(max(secs, 0)) * time.Second
+	}
+	if at, err := http.ParseTime(header); err == nil {
+		return max(at.Sub(now), 0)
+	}
+	return 0
+}
+
 func (r *Router) lookupEnvironment(apiKey string) (authData, error) {
 	apiEndpoint := r.Config.GetHoneycombAPI()
 	authURL, err := url.Parse(apiEndpoint)
@@ -1406,7 +1509,13 @@ func (r *Router) lookupEnvironment(apiKey string) (authData, error) {
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
 		return authData{}, fmt.Errorf("received 401 response for AuthInfo request from Honeycomb API - check your API key")
-	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
+	case resp.StatusCode == http.StatusTooManyRequests:
+		err := rateLimitedError{
+			error:      fmt.Errorf("received %d response for AuthInfo request from Honeycomb API", resp.StatusCode),
+			retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+		}
+		return authData{}, retryableLookupError{err}
+	case resp.StatusCode >= 500:
 		return authData{}, retryableLookupError{fmt.Errorf("received %d response for AuthInfo request from Honeycomb API", resp.StatusCode)}
 	case resp.StatusCode > 299:
 		return authData{}, fmt.Errorf("received %d response for AuthInfo request from Honeycomb API", resp.StatusCode)

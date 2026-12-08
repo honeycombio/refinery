@@ -575,7 +575,7 @@ func TestOTLPRequest(t *testing.T) {
 			incomingOrPeer: "incoming",
 		},
 		Logger: &logger.MockLogger{},
-		environmentCache: newEnvironmentCache(time.Second, func(key string) (authData, error) {
+		environmentCache: newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 			return authData{}, nil
 		}),
 		Tracer:    noop.Tracer{},
@@ -747,7 +747,7 @@ func TestDependencyInjection(t *testing.T) {
 
 func TestEnvironmentCache(t *testing.T) {
 	t.Run("calls getFn on cache miss", func(t *testing.T) {
-		cache := newEnvironmentCache(time.Second, func(key string) (authData, error) {
+		cache := newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 			if key != "key" {
 				t.Errorf("expected %s - got %s", "key", key)
 			}
@@ -764,7 +764,7 @@ func TestEnvironmentCache(t *testing.T) {
 	})
 
 	t.Run("does not call getFn on cache hit", func(t *testing.T) {
-		cache := newEnvironmentCache(time.Second, func(key string) (authData, error) {
+		cache := newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 			t.Errorf("should not have called getFn")
 			return authData{}, nil
 		})
@@ -784,7 +784,7 @@ func TestEnvironmentCache(t *testing.T) {
 		// Unmigrated Classic environments will return a blank environment name.
 		aStillVeryClassicEnvironment := authData{environment: ""}
 
-		cache := newEnvironmentCache(time.Second, func(key string) (authData, error) {
+		cache := newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 			t.Errorf("should not have called getFn")
 			return authData{}, nil
 		})
@@ -798,7 +798,7 @@ func TestEnvironmentCache(t *testing.T) {
 	t.Run("serves an expired item while one lookup replaces it", func(t *testing.T) {
 		release := make(chan struct{})
 		var calls atomic.Int32
-		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
 			calls.Add(1)
 			<-release
 			return authData{environment: "new"}, nil
@@ -821,7 +821,7 @@ func TestEnvironmentCache(t *testing.T) {
 	})
 
 	t.Run("waits for a lookup when the expired item is too old", func(t *testing.T) {
-		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
 			return authData{environment: "new"}, nil
 		})
 		cache.addItem("key", authData{environment: "old"}, -2*maxStaleAge)
@@ -832,7 +832,7 @@ func TestEnvironmentCache(t *testing.T) {
 	})
 
 	t.Run("a failed refresh stops serving the expired item", func(t *testing.T) {
-		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
 			return authData{}, errors.New("401")
 		})
 		cache.addItem("key", authData{environment: "old"}, -time.Second)
@@ -850,7 +850,7 @@ func TestEnvironmentCache(t *testing.T) {
 	t.Run("a slow lookup does not delay other keys", func(t *testing.T) {
 		release := make(chan struct{})
 		started := make(chan struct{})
-		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
 			close(started)
 			<-release
 			return authData{environment: "slow"}, nil
@@ -877,7 +877,7 @@ func TestEnvironmentCache(t *testing.T) {
 	t.Run("concurrent misses for one key share a lookup", func(t *testing.T) {
 		release := make(chan struct{})
 		var calls atomic.Int32
-		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
 			calls.Add(1)
 			<-release
 			return authData{environment: "shared"}, nil
@@ -901,7 +901,7 @@ func TestEnvironmentCache(t *testing.T) {
 
 	t.Run("caps concurrent lookups", func(t *testing.T) {
 		var running, peak atomic.Int32
-		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
 			n := running.Add(1)
 			defer running.Add(-1)
 			for {
@@ -927,9 +927,104 @@ func TestEnvironmentCache(t *testing.T) {
 		assert.Equal(t, int32(maxConcurrentLookups), peak.Load())
 	})
 
+	t.Run("spreads the lifetimes of entries stored together", func(t *testing.T) {
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
+			return authData{}, nil
+		})
+		start := time.Now()
+		for i := range 200 {
+			_, err := cache.get(fmt.Sprintf("key-%d", i))
+			require.NoError(t, err)
+		}
+
+		lifetimes := map[time.Duration]bool{}
+		var shorter, longer int
+		for _, item := range cache.items {
+			lifetime := item.expiresAt.Sub(start)
+			lifetimes[lifetime.Round(time.Second)] = true
+			assert.InDelta(t, float64(time.Hour), float64(lifetime), ttlJitter*float64(time.Hour)+float64(time.Second))
+			if lifetime < time.Hour {
+				shorter++
+			} else {
+				longer++
+			}
+		}
+		assert.Greater(t, len(lifetimes), 20, "entries should not share an expiry")
+		assert.Greater(t, shorter, 40)
+		assert.Greater(t, longer, 40)
+	})
+
+	t.Run("applies a reloaded TTL to entries stored afterwards", func(t *testing.T) {
+		ttl := time.Hour
+		cache := newEnvironmentCache(func() time.Duration { return ttl }, func(key string) (authData, error) {
+			return authData{}, nil
+		})
+		_, err := cache.get("before")
+		require.NoError(t, err)
+		ttl = time.Minute * 20
+		_, err = cache.get("after")
+		require.NoError(t, err)
+
+		assert.Greater(t, time.Until(cache.items["before"].expiresAt), 50*time.Minute)
+		assert.Less(t, time.Until(cache.items["after"].expiresAt), 23*time.Minute)
+	})
+
+	t.Run("leaves a rate limited key alone until its Retry-After passes", func(t *testing.T) {
+		var calls atomic.Int32
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
+			if calls.Add(1) == 1 {
+				return authData{}, retryableLookupError{rateLimitedError{errors.New("429"), 80 * time.Millisecond}}
+			}
+			return authData{environment: "ok"}, nil
+		})
+
+		for range 3 {
+			_, err := cache.get("key")
+			var retryable retryableLookupError
+			var limited rateLimitedError
+			require.ErrorAs(t, err, &retryable)
+			require.ErrorAs(t, err, &limited)
+			assert.LessOrEqual(t, limited.retryAfter, 80*time.Millisecond)
+		}
+		assert.Equal(t, int32(1), calls.Load(), "only the first request reached /1/auth")
+
+		assert.Eventually(t, func() bool {
+			val, err := cache.get("key")
+			return err == nil && val.environment == "ok"
+		}, time.Second, 10*time.Millisecond)
+		assert.Empty(t, cache.failures)
+	})
+
+	t.Run("does not remember other failures", func(t *testing.T) {
+		var calls atomic.Int32
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
+			calls.Add(1)
+			return authData{}, retryableLookupError{errors.New("503")}
+		})
+		for range 3 {
+			_, err := cache.get("key")
+			require.Error(t, err)
+		}
+		assert.Equal(t, int32(3), calls.Load())
+	})
+
+	t.Run("bounds the rate limited keys it remembers", func(t *testing.T) {
+		cache := newEnvironmentCache(fixedTTL(time.Hour), func(key string) (authData, error) {
+			return authData{}, retryableLookupError{rateLimitedError{errors.New("429"), time.Minute}}
+		})
+		for i := range maxRememberedFailures + 50 {
+			_, err := cache.get(fmt.Sprintf("key-%d", i))
+			require.Error(t, err)
+		}
+		_, err := cache.get(strings.Repeat("k", maxFailureKeyLength+1))
+		require.Error(t, err)
+
+		assert.Len(t, cache.failures, maxRememberedFailures)
+	})
+
 	t.Run("errors returned from getFn are propagated", func(t *testing.T) {
 		expectedErr := errors.New("error")
-		cache := newEnvironmentCache(time.Second, func(key string) (authData, error) {
+		cache := newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 			return authData{}, expectedErr
 		})
 
@@ -940,11 +1035,56 @@ func TestEnvironmentCache(t *testing.T) {
 	})
 }
 
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	tests := map[string]time.Duration{
+		"":     0,
+		"7":    7 * time.Second,
+		" 7 ":  7 * time.Second,
+		"-3":   0,
+		"soon": 0,
+		now.Add(90 * time.Second).Format(http.TimeFormat): 90 * time.Second,
+		now.Add(-time.Hour).Format(http.TimeFormat):       0,
+	}
+	for header, want := range tests {
+		assert.Equal(t, want, parseRetryAfter(header, now), "header %q", header)
+	}
+}
+
+// A 429 from /1/auth is the one failure Refinery waits out, so check that the
+// upstream's Retry-After reaches the error the cache acts on.
+func TestLookupEnvironmentRateLimited(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+
+	router := &Router{
+		Config:      &config.MockConfig{GetHoneycombAPIVal: server.URL},
+		Logger:      &logger.MockLogger{},
+		proxyClient: server.Client(),
+	}
+	cache := newEnvironmentCache(fixedTTL(time.Hour), router.lookupEnvironment)
+
+	for range 3 {
+		_, err := cache.get("key")
+		var retryable retryableLookupError
+		var limited rateLimitedError
+		require.ErrorAs(t, err, &retryable)
+		require.ErrorAs(t, err, &limited)
+		assert.InDelta(t, float64(30*time.Second), float64(limited.retryAfter), float64(time.Second))
+	}
+	assert.Equal(t, int32(1), calls.Load())
+}
+
 func TestGetEnvironmentName(t *testing.T) {
 	t.Run("option off: with a classic key", func(t *testing.T) {
 		router := &Router{
 			Config: &config.MockConfig{EnableMigratedClassicAsEnvironment: false},
-			environmentCache: newEnvironmentCache(time.Second, func(key string) (authData, error) {
+			environmentCache: newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 				t.Errorf("should not have called getFn")
 				return authData{}, nil
 			}),
@@ -958,7 +1098,7 @@ func TestGetEnvironmentName(t *testing.T) {
 	t.Run("option on: with a classic key for an unmigrated environment", func(t *testing.T) {
 		router := &Router{
 			Config: &config.MockConfig{EnableMigratedClassicAsEnvironment: true},
-			environmentCache: newEnvironmentCache(time.Second, func(key string) (authData, error) {
+			environmentCache: newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 				return authData{environment: ""}, nil
 			}),
 		}
@@ -971,7 +1111,7 @@ func TestGetEnvironmentName(t *testing.T) {
 	t.Run("option on: with a classic key for a migrated environment", func(t *testing.T) {
 		router := &Router{
 			Config: &config.MockConfig{EnableMigratedClassicAsEnvironment: true},
-			environmentCache: newEnvironmentCache(time.Second, func(key string) (authData, error) {
+			environmentCache: newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 				return authData{environment: "migrated-env"}, nil
 			}),
 		}
@@ -984,7 +1124,7 @@ func TestGetEnvironmentName(t *testing.T) {
 	t.Run("option off: with an E&S key", func(t *testing.T) {
 		router := &Router{
 			Config: &config.MockConfig{EnableMigratedClassicAsEnvironment: false},
-			environmentCache: newEnvironmentCache(time.Second, func(key string) (authData, error) {
+			environmentCache: newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 				return authData{environment: "es-env"}, nil
 			}),
 		}
@@ -997,7 +1137,7 @@ func TestGetEnvironmentName(t *testing.T) {
 	t.Run("option on: with an E&S key", func(t *testing.T) {
 		router := &Router{
 			Config: &config.MockConfig{EnableMigratedClassicAsEnvironment: true},
-			environmentCache: newEnvironmentCache(time.Second, func(key string) (authData, error) {
+			environmentCache: newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 				return authData{environment: "es-env"}, nil
 			}),
 		}
@@ -1104,7 +1244,7 @@ func TestSetOTLPEnvironmentNameLogsLookupFailure(t *testing.T) {
 	router := &Router{
 		Config: &config.MockConfig{},
 		Logger: l,
-		environmentCache: newEnvironmentCache(time.Second, func(key string) (authData, error) {
+		environmentCache: newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 			return authData{}, errors.New("auth is down")
 		}),
 	}
@@ -1583,7 +1723,7 @@ func TestEventAndBatchEnvironmentLookupFailure(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			router := newBatchRouter(t)
-			router.environmentCache = newEnvironmentCache(time.Second, func(key string) (authData, error) {
+			router.environmentCache = newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) {
 				return authData{}, tt.lookupErr
 			})
 
@@ -1668,7 +1808,7 @@ func newBatchRouter(t testing.TB) *Router {
 		Sharder:              mockSharder,
 		routerType:           types.RouterTypeIncoming,
 		iopLogger:            iopLogger{Logger: &logger.NullLogger{}, incomingOrPeer: types.RouterTypeIncoming.String()},
-		environmentCache:     newEnvironmentCache(time.Second, func(key string) (authData, error) { return authData{environment: "test"}, nil }),
+		environmentCache:     newEnvironmentCache(fixedTTL(time.Second), func(key string) (authData, error) { return authData{environment: "test"}, nil }),
 		Tracer:               noop.Tracer{},
 	}
 	var err error
