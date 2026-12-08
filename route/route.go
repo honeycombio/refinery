@@ -24,6 +24,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"github.com/tinylib/msgp/msgp"
 	"github.com/vmihailenco/msgpack/v5"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	healthserver "google.golang.org/grpc/health"
@@ -1089,11 +1090,25 @@ type authData struct {
 	keyID       string
 }
 
+// maxConcurrentLookups caps how many /1/auth calls run at once, so a burst of
+// unknown keys cannot turn into an unbounded number of upstream requests.
+const maxConcurrentLookups = 10
+
+// maxStaleAge is how long past its expiry an entry may still be served while a
+// lookup renews it. An entry nobody asked for in longer than that waits for a
+// fresh lookup instead.
+const maxStaleAge = time.Minute
+
+// environmentCache remembers what /1/auth says about each API key. It never
+// holds its lock during a lookup: concurrent callers for one key share a single
+// lookup, and an expired entry is served while a background lookup replaces it.
 type environmentCache struct {
-	mutex sync.RWMutex
-	items map[string]*cacheItem
-	ttl   time.Duration
-	getFn func(string) (authData, error)
+	mutex   sync.RWMutex
+	items   map[string]*cacheItem
+	ttl     time.Duration
+	getFn   func(string) (authData, error)
+	lookups singleflight.Group
+	slots   chan struct{}
 }
 
 // SetEnvironmentCache replaces the environment cache with a new one using the
@@ -1112,60 +1127,78 @@ func newEnvironmentCache(ttl time.Duration, getFn func(string) (authData, error)
 		items: make(map[string]*cacheItem),
 		ttl:   ttl,
 		getFn: getFn,
+		slots: make(chan struct{}, maxConcurrentLookups),
 	}
 }
 
+// cacheItem is never modified after it is stored, so a reader may keep using
+// one after releasing the cache lock.
 type cacheItem struct {
-	expiresAt time.Time
-	value     authData
+	expiresAt  time.Time
+	staleUntil time.Time
+	value      authData
 }
 
-// get queries the cached items, returning cache hits that have not expired.
-// Cache missed use the configured getFn to populate the cache.
+// get returns the cached value for key. A miss waits for a lookup. An entry that
+// expired less than maxStaleAge ago is returned right away while a background
+// lookup replaces it, so a busy key never waits on the /1/auth call that renews
+// it.
 func (c *environmentCache) get(key string) (authData, error) {
-	var val authData
-	var hit bool
-	// get read lock so that we don't attempt to read from the map
-	// while another routine has a write lock and is actively writing
-	// to the map.
 	c.mutex.RLock()
-	if item, ok := c.items[key]; ok && time.Now().Before(item.expiresAt) {
-		val = item.value
-		hit = true
-	}
+	item, ok := c.items[key]
 	c.mutex.RUnlock()
-	if hit {
-		return val, nil
-	}
 
-	// get write lock early so we don't execute getFn in parallel so the
-	// the result will be cached before the next lock is acquired to prevent
-	// subsequent calls to getFn for the same key
-	c.mutex.Lock()
-	defer c.mutex.Unlock()
-
-	// check if the cache has been populated while waiting for a write lock
-	if item, ok := c.items[key]; ok {
-		if time.Now().Before(item.expiresAt) {
-			return item.value, nil
+	if now := time.Now(); ok && now.Before(item.staleUntil) {
+		if !now.Before(item.expiresAt) {
+			// Only the first caller starts the lookup; the rest join it and
+			// discard the result.
+			c.lookups.DoChan(key, func() (any, error) { return c.lookup(key) })
 		}
+		return item.value, nil
 	}
 
-	val, err := c.getFn(key)
+	val, err, _ := c.lookups.Do(key, func() (any, error) { return c.lookup(key) })
 	if err != nil {
 		return authData{}, err
 	}
+	return val.(authData), nil
+}
 
+// lookup asks getFn about key and stores the answer. A failed lookup removes
+// the entry, so a key that /1/auth no longer accepts is not served from the
+// cache. It runs inside the singleflight group, one call per key at a time.
+func (c *environmentCache) lookup(key string) (any, error) {
+	// A lookup that finished after the caller missed has already stored its
+	// answer.
+	c.mutex.RLock()
+	item, ok := c.items[key]
+	c.mutex.RUnlock()
+	if ok && time.Now().Before(item.expiresAt) {
+		return item.value, nil
+	}
+
+	c.slots <- struct{}{}
+	val, err := c.getFn(key)
+	<-c.slots
+
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	if err != nil {
+		delete(c.items, key)
+		return authData{}, err
+	}
 	c.addItem(key, val, c.ttl)
 	return val, nil
 }
 
 // addItem create a new cache entry in the environment cache.
-// This is not thread-safe, and should only be used in tests
+// The caller must hold the write lock, or be a test with no other users.
 func (c *environmentCache) addItem(key string, value authData, ttl time.Duration) {
+	expiresAt := time.Now().Add(ttl)
 	c.items[key] = &cacheItem{
-		expiresAt: time.Now().Add(ttl),
-		value:     value,
+		expiresAt:  expiresAt,
+		staleUntil: expiresAt.Add(maxStaleAge),
+		value:      value,
 	}
 }
 
