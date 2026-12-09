@@ -121,6 +121,26 @@ func TestAgentOnMessage_RemoteConfig(t *testing.T) {
 
 }
 
+func TestAgentEffectiveConfigRedactsSecrets(t *testing.T) {
+	cfg := &config.MockConfig{
+		GetLoggerLevelVal: config.InfoLevel,
+		GetAccessKeyConfigVal: config.AccessKeyConfig{
+			SendKey:     "send-key-secret",
+			ReceiveKeys: []string{"receive-key-other"},
+		},
+	}
+	agent := NewAgent(Logger{Logger: &logger.NullLogger{}}, "1.0.0", cfg, &metrics.NullMetrics{}, &health.Health{})
+	defer agent.Stop(context.Background())
+
+	body := string(agent.composeEffectiveConfig().GetConfigMap().GetConfigMap()[string(hpsf.RefineryConfigType)].GetBody())
+
+	assert.NotContains(t, body, "send-key-secret")
+	assert.NotContains(t, body, "receive-key-other")
+	// A short key is reported as MaskAPIKey reports it, not in full.
+	assert.Contains(t, body, "SendKey: '****cret'")
+	assert.Contains(t, body, "- '****ther'")
+}
+
 func TestHealthCheck(t *testing.T) {
 	healthReporter := &health.MockHealthReporter{}
 	agent := NewAgent(Logger{Logger: &logger.NullLogger{}}, "1.0.0", &config.MockConfig{}, &metrics.NullMetrics{}, healthReporter)
