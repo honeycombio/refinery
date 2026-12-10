@@ -2,7 +2,6 @@ package sample
 
 import (
 	"fmt"
-	"math/rand"
 	"time"
 
 	"github.com/creasty/defaults"
@@ -87,29 +86,7 @@ func (d *WindowedThroughputSampler) Start() error {
 }
 
 func (d *WindowedThroughputSampler) GetSampleRate(trace *types.Trace) (rate uint, keep bool, reason string, key string) {
-	key, n := d.key.build(trace)
-
-	if n == maxKeyLength {
-		d.Logger.Debug().Logf("trace key hit max length of %d, truncating", maxKeyLength)
-	}
-	count := int(trace.DescendantCount())
-
-	rate = uint(d.dynsampler.GetSampleRateMulti(key, count))
-	if rate < 1 { // protect against dynsampler being broken even though it shouldn't be
-		rate = 1
-	}
-	shouldKeep := rand.Intn(int(rate)) == 0
-	d.metricsRecorder.RecordMetrics(d.dynsampler, shouldKeep, rate, n)
-
-	d.Logger.Debug().WithFields(map[string]interface{}{
-		"sample_key":  key,
-		"sample_rate": rate,
-		"sample_keep": shouldKeep,
-		"trace_id":    trace.TraceID,
-		"span_count":  count,
-	}).Logf("got sample rate and decision")
-
-	return rate, shouldKeep, "windowedthroughput", key
+	return dynsamplerSampleRate(trace, d.key, d.dynsampler, d.metricsRecorder, d.Logger, "windowedthroughput")
 }
 
 func (d *WindowedThroughputSampler) GetKeyFields() ([]string, []string) {

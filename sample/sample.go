@@ -2,6 +2,7 @@ package sample
 
 import (
 	"fmt"
+	"math/rand"
 	"os"
 	"slices"
 	"strconv"
@@ -347,6 +348,35 @@ func (d *dynsamplerMetricsRecorder) RecordMetrics(sampler dynsampler.Sampler, ke
 	}
 	d.met.Histogram(d.metricNames.samplerKeyCardinality, float64(numTraceKey))
 	d.met.Histogram(d.metricNames.sampleRate, float64(rate))
+}
+
+// dynsamplerSampleRate is the sampling decision of every sampler backed by a
+// dynsampler: build the trace key, ask the dynsampler for a rate, roll the dice
+// and record the metrics. reason is returned as the sampler's reason.
+func dynsamplerSampleRate(trace *types.Trace, tk *traceKey, ds dynsampler.Sampler, rec *dynsamplerMetricsRecorder, lg logger.Logger, reason string) (uint, bool, string, string) {
+	key, n := tk.build(trace)
+
+	if n == maxKeyLength {
+		lg.Debug().Logf("trace key hit max length of %d, truncating", maxKeyLength)
+	}
+	count := int(trace.DescendantCount())
+
+	rate := uint(ds.GetSampleRateMulti(key, count))
+	if rate < 1 { // protect against dynsampler being broken even though it shouldn't be
+		rate = 1
+	}
+	shouldKeep := rand.Intn(int(rate)) == 0
+	rec.RecordMetrics(ds, shouldKeep, rate, n)
+
+	lg.Debug().WithFields(map[string]interface{}{
+		"sample_key":  key,
+		"sample_rate": rate,
+		"sample_keep": shouldKeep,
+		"trace_id":    trace.TraceID,
+		"span_count":  count,
+	}).Logf("got sample rate and decision")
+
+	return rate, shouldKeep, reason, key
 }
 
 // samplerMetricNames is a struct that holds the names of metrics used by the
