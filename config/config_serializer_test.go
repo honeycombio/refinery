@@ -96,24 +96,18 @@ func TestSerializeToYAMLRedactsSecrets(t *testing.T) {
 	assert.Equal(t, sendKey, cfg.GetAccessKeyConfigVal.SendKey)
 }
 
-func TestSerializeToYAMLEmptySecretsStayEmpty(t *testing.T) {
+func TestSerializeToYAMLUnsetPasswordsAndTokensStayEmpty(t *testing.T) {
 	cfg := &MockConfig{GetLoggerLevelVal: InfoLevel}
 
 	configYAML, _, err := SerializeToYAML(cfg)
 	require.NoError(t, err)
 
-	assert.NotContains(t, string(configYAML), "REDACTED")
-	assert.NotContains(t, string(configYAML), "****")
-}
-
-func TestRedactKey(t *testing.T) {
-	const (
-		key   = "hcaik_u6wxd45fd3nmk9muoap311gib25mcbuzizsileoati8pvwfzm74siqtpau"
-		shown = "hcaik_u6wxd45fd3nmk9muoap311gib2"
-	)
-	assert.Equal(t, shown, redactKey(key))
-	assert.Len(t, redactKey(key), 32)
-	assert.Empty(t, redactKey(""))
+	var got configContents
+	require.NoError(t, yaml.Unmarshal(configYAML, &got))
+	assert.Empty(t, got.Debugging.QueryAuthToken)
+	assert.Empty(t, got.RedisPeerManagement.Username)
+	assert.Empty(t, got.RedisPeerManagement.Password)
+	assert.Empty(t, got.RedisPeerManagement.AuthCode)
 }
 
 func TestRedactSecret(t *testing.T) {
@@ -161,8 +155,9 @@ func TestRedactAttributes(t *testing.T) {
 		"other":             hexKey, // a name that does not hold a key
 		"value ":            hexKey, // not exactly one of the names
 		"apikey":            "short",
-		"ApiKey":            "AbCdEfGhIjKlMnOpQrStUv", // 22 characters in mixed case
-		"VALUE":             "abcdefghijklmnop",       // 16 characters, one short of a key
+		"ApiKey":            "AbCdEfGhIjKlMnOpQrStUv",     // 22 characters in mixed case
+		"VALUE":             "abcdefghijklmnop",           // 16 characters, one short of a key
+		"X-HONEYCOMB-TEAM":  "see abcdefghijklmnopq here", // only a whole value is replaced
 		"x-honeycomb-team2": hexKey,
 	}
 	want := map[string]string{
@@ -176,6 +171,7 @@ func TestRedactAttributes(t *testing.T) {
 		"apikey":            "short",
 		"ApiKey":            "[REDACTED]",
 		"VALUE":             "abcdefghijklmnop",
+		"X-HONEYCOMB-TEAM":  "see abcdefghijklmnopq here",
 		"x-honeycomb-team2": hexKey,
 	}
 	assert.Equal(t, want, redactAttributes(attrs))

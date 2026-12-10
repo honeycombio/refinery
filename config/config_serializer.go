@@ -7,11 +7,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// SerializeToYAML serializes the Config to a YAML string. Secrets (API keys,
-// access keys, passwords, tokens) are replaced with redaction markers, so the
-// output is safe to report outside of Refinery. It is a report, not a config
-// to load: a marker is not a valid secret, and loading one would replace the
-// real value with the marker.
+// SerializeToYAML serializes the Config to YAML with its secrets redacted, so the output is a report that is safe to send out of Refinery and not a config to load.
 func SerializeToYAML(cfg Config) ([]byte, []byte, error) {
 	// Create a configContents struct and populate it from the Config interface
 	contents := populateConfigContents(cfg)
@@ -50,15 +46,13 @@ var (
 	keyAttributeValue = regexp.MustCompile(`(?i)^[a-z0-9]{17,}$`)
 )
 
-// redactSecrets masks or replaces every secret-bearing field in contents. It
-// assigns new values rather than editing slices in place, because the
-// slices are shared with the live config.
+// redactSecrets masks or replaces every secret field in contents without editing the slices and maps shared with the live config.
 func redactSecrets(contents *configContents) {
-	contents.AccessKeys.SendKey = redactKey(contents.AccessKeys.SendKey)
+	contents.AccessKeys.SendKey = MaskAPIKey(contents.AccessKeys.SendKey)
 	contents.AccessKeys.ReceiveKeys = redactKeys(contents.AccessKeys.ReceiveKeys)
-	contents.HoneycombLogger.APIKey = redactKey(contents.HoneycombLogger.APIKey)
-	contents.OTelMetrics.APIKey = redactKey(contents.OTelMetrics.APIKey)
-	contents.OTelTracing.APIKey = redactKey(contents.OTelTracing.APIKey)
+	contents.HoneycombLogger.APIKey = MaskAPIKey(contents.HoneycombLogger.APIKey)
+	contents.OTelMetrics.APIKey = MaskAPIKey(contents.OTelMetrics.APIKey)
+	contents.OTelTracing.APIKey = MaskAPIKey(contents.OTelTracing.APIKey)
 
 	contents.Debugging.QueryAuthToken = redactSecret(contents.Debugging.QueryAuthToken)
 	contents.RedisPeerManagement.Username = redactSecret(contents.RedisPeerManagement.Username)
@@ -70,31 +64,16 @@ func redactSecrets(contents *configContents) {
 	contents.Specialized.AdditionalAttributes = redactAttributes(contents.Specialized.AdditionalAttributes)
 }
 
-// redactKey returns the form of an API or access key that MaskAPIKey considers
-// safe to show: the key ID of an ingest key, which is what the Honeycomb UI
-// uses to identify it. Empty values stay empty, so the report still shows
-// whether a key is set.
-func redactKey(v string) string {
-	if v == "" {
-		return ""
-	}
-	return MaskAPIKey(v)
-}
-
-func redactKeys(vs []string) []string {
-	if vs == nil {
-		return nil
-	}
-	out := make([]string, len(vs))
-	for i, v := range vs {
-		out[i] = redactKey(v)
+// redactKeys returns a copy of keys with each key masked by MaskAPIKey.
+func redactKeys(keys []string) []string {
+	out := make([]string, len(keys))
+	for i, key := range keys {
+		out[i] = MaskAPIKey(key)
 	}
 	return out
 }
 
-// redactAttributes returns a copy of attrs with the value of an attribute that
-// holds a key replaced by a marker. It builds a new map because the original
-// is shared with the live config.
+// redactAttributes returns a copy of attrs with the value of each attribute that holds a key replaced by a marker.
 func redactAttributes(attrs map[string]string) map[string]string {
 	if attrs == nil {
 		return nil
@@ -109,8 +88,7 @@ func redactAttributes(attrs map[string]string) map[string]string {
 	return out
 }
 
-// redactSecret returns a fixed marker for a password or token. No part of the
-// value is reported. Empty values stay empty.
+// redactSecret returns a fixed marker for a password or token, or an empty string for an empty value.
 func redactSecret(v string) string {
 	if v == "" {
 		return ""
@@ -118,9 +96,7 @@ func redactSecret(v string) string {
 	return redactedMarker
 }
 
-// populateConfigContents creates a configContents struct from a Config interface.
-// Network.AdditionalHeaders is not populated, so it is not reported. Headers
-// can hold a key, so redact it in redactSecrets before populating it here.
+// populateConfigContents creates a configContents struct from a Config interface, leaving Network.AdditionalHeaders empty, so redact it in redactSecrets before populating it.
 func populateConfigContents(cfg Config) configContents {
 	opAMPConfig := cfg.GetOpAMPConfig()
 	upstreamTLS := cfg.GetUpstreamTLSConfig()
