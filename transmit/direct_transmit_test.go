@@ -1565,18 +1565,64 @@ func BenchmarkTransmissionComparison(b *testing.B) {
 	}
 }
 
-// The HTTP/2 transport's errors are unexported, so isConnectionDropped matches
-// their text. This fails if Go changes the wording.
+// Exercise Go's HTTP/2 transport producing the errors we recognize as dropped
+// connections, so we catch wording changes in the messages we string match on.
 func TestIsConnectionDropped(t *testing.T) {
-	retried := []string{
-		`Post "https://api.honeycomb.io/1/batch/x": http2: client connection force closed via ClientConn.Close`,
-		`Post "https://api.honeycomb.io/1/batch/x": http2: server sent GOAWAY and closed the connection; LastStreamID=19999, ErrCode=NO_ERROR, debug=""`,
-	}
-	for _, msg := range retried {
-		assert.True(t, isConnectionDropped(errors.New(msg)), msg)
-	}
-	assert.False(t, isConnectionDropped(errors.New("dial tcp 10.0.0.1:443: connect: connection refused")))
-	assert.False(t, isConnectionDropped(nil))
+	t.Run("client closes the connection mid-request", func(t *testing.T) {
+		err := errWhenConnectionDroppedBy(t, func(_ *httptest.Server, conn *http.ClientConn) {
+			conn.Close()
+		})
+		require.ErrorContains(t, err, "client connection force closed")
+		assert.True(t, isConnectionDropped(err))
+	})
+
+	t.Run("server sends GOAWAY, then closes mid-request", func(t *testing.T) {
+		err := errWhenConnectionDroppedBy(t, func(s *httptest.Server, _ *http.ClientConn) {
+			go s.Config.Shutdown(context.Background()) // sends GOAWAY
+			time.Sleep(50 * time.Millisecond)
+			s.CloseClientConnections()
+		})
+		require.ErrorContains(t, err, "server sent GOAWAY and closed the connection")
+		assert.True(t, isConnectionDropped(err))
+	})
+
+	t.Run("other errors are not dropped connections", func(t *testing.T) {
+		assert.False(t, isConnectionDropped(errors.New("dial tcp 10.0.0.1:443: connect: connection refused")))
+		assert.False(t, isConnectionDropped(nil))
+	})
+}
+
+// errWhenConnectionDroppedBy returns the error Go's HTTP/2 transport produces
+// for a request whose connection drops before the response arrives. It sends a
+// request to an HTTP/2 server whose handler never responds, and calls a
+// supplied drop function once the handler has received the request.
+//
+// Supply a drop function that closes the connection in a way that provokes the
+// request failure you wish to test. The connection can be closed from the
+// client side with conn or the server side with s. If drop doesn't close the
+// connection, the request fails after 5 seconds with a context deadline error.
+func errWhenConnectionDroppedBy(t *testing.T, drop func(s *httptest.Server, conn *http.ClientConn)) error {
+	var server *httptest.Server
+	var conn *http.ClientConn
+	server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		drop(server, conn)
+		<-r.Context().Done() // never respond
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+
+	transport := server.Client().Transport.(*http.Transport)
+	conn, err := transport.NewClientConn(context.Background(), "https", server.Listener.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", server.URL, nil)
+	require.NoError(t, err)
+	_, err = conn.RoundTrip(req)
+	return err
 }
 
 func TestBuildRequestURL(t *testing.T) {
