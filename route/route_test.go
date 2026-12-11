@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -794,25 +795,136 @@ func TestEnvironmentCache(t *testing.T) {
 		assert.Equal(t, aStillVeryClassicEnvironment.environment, val.environment)
 	})
 
-	t.Run("ignores expired items", func(t *testing.T) {
-		called := false
-		cache := newEnvironmentCache(time.Millisecond, func(key string) (authData, error) {
-			called = true
-			return authData{environment: "value"}, nil
+	t.Run("serves an expired item while one lookup replaces it", func(t *testing.T) {
+		release := make(chan struct{})
+		var calls atomic.Int32
+		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+			calls.Add(1)
+			<-release
+			return authData{environment: "new"}, nil
 		})
-		cache.addItem("key", authData{environment: "value"}, time.Millisecond)
-		time.Sleep(time.Millisecond * 5)
+		cache.addItem("key", authData{environment: "old"}, -time.Second)
+
+		// Every caller gets the old value without waiting for the lookup.
+		for range 5 {
+			val, err := cache.get("key")
+			require.NoError(t, err)
+			assert.Equal(t, "old", val.environment)
+		}
+
+		close(release)
+		assert.Eventually(t, func() bool {
+			val, err := cache.get("key")
+			return err == nil && val.environment == "new"
+		}, time.Second, time.Millisecond)
+		assert.Equal(t, int32(1), calls.Load())
+	})
+
+	t.Run("waits for a lookup when the expired item is too old", func(t *testing.T) {
+		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+			return authData{environment: "new"}, nil
+		})
+		cache.addItem("key", authData{environment: "old"}, -2*maxStaleAge)
 
 		val, err := cache.get("key")
-		if err != nil {
-			t.Errorf("got error calling getOrSet - %e", err)
+		require.NoError(t, err)
+		assert.Equal(t, "new", val.environment)
+	})
+
+	t.Run("a failed refresh stops serving the expired item", func(t *testing.T) {
+		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+			return authData{}, errors.New("401")
+		})
+		cache.addItem("key", authData{environment: "old"}, -time.Second)
+
+		val, err := cache.get("key")
+		require.NoError(t, err)
+		assert.Equal(t, "old", val.environment)
+
+		assert.Eventually(t, func() bool {
+			_, err := cache.get("key")
+			return err != nil
+		}, time.Second, time.Millisecond)
+	})
+
+	t.Run("a slow lookup does not delay other keys", func(t *testing.T) {
+		release := make(chan struct{})
+		started := make(chan struct{})
+		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+			close(started)
+			<-release
+			return authData{environment: "slow"}, nil
+		})
+		cache.addItem("cached", authData{environment: "hit"}, time.Hour)
+
+		go cache.get("slow")
+		<-started
+
+		done := make(chan authData)
+		go func() {
+			val, _ := cache.get("cached")
+			done <- val
+		}()
+		select {
+		case val := <-done:
+			assert.Equal(t, "hit", val.environment)
+		case <-time.After(time.Second):
+			t.Fatal("a cache hit waited for a lookup of another key")
 		}
-		if val.environment != "value" {
-			t.Errorf("expected %s - got %s", "value", val.environment)
+		close(release)
+	})
+
+	t.Run("concurrent misses for one key share a lookup", func(t *testing.T) {
+		release := make(chan struct{})
+		var calls atomic.Int32
+		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+			calls.Add(1)
+			<-release
+			return authData{environment: "shared"}, nil
+		})
+
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				val, err := cache.get("key")
+				assert.NoError(t, err)
+				assert.Equal(t, "shared", val.environment)
+			}()
 		}
-		if !called {
-			t.Errorf("expected to call getFn")
+		assert.Eventually(t, func() bool { return calls.Load() == 1 }, time.Second, time.Millisecond)
+		close(release)
+		wg.Wait()
+		assert.Equal(t, int32(1), calls.Load())
+	})
+
+	t.Run("caps concurrent lookups", func(t *testing.T) {
+		var running, peak atomic.Int32
+		cache := newEnvironmentCache(time.Hour, func(key string) (authData, error) {
+			n := running.Add(1)
+			defer running.Add(-1)
+			for {
+				p := peak.Load()
+				if n <= p || peak.CompareAndSwap(p, n) {
+					break
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+			return authData{}, nil
+		})
+
+		var wg sync.WaitGroup
+		for i := range 4 * maxConcurrentLookups {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, err := cache.get(fmt.Sprintf("key-%d", i))
+				assert.NoError(t, err)
+			}()
 		}
+		wg.Wait()
+		assert.Equal(t, int32(maxConcurrentLookups), peak.Load())
 	})
 
 	t.Run("errors returned from getFn are propagated", func(t *testing.T) {
