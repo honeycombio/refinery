@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1089,7 +1091,14 @@ func TestDirectTransmissionRetryLogic(t *testing.T) {
 		expectRetries  int
 		expectSuccess  bool
 		enableCompress bool
+		resetFirst     bool // reset the TCP connection instead of answering the first request
 	}{
+		{
+			name:          "connection_reset_retries",
+			resetFirst:    true,
+			expectRetries: 1,
+			expectSuccess: true,
+		},
 		{
 			name:          "429_with_retry_after_1s",
 			statusCode:    http.StatusTooManyRequests,
@@ -1154,7 +1163,15 @@ func TestDirectTransmissionRetryLogic(t *testing.T) {
 					assert.Equal(t, "zstd", r.Header.Get("Content-Encoding"))
 				}
 
-				if tt.statusCode == 0 {
+				if tt.resetFirst && count == 1 {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					require.NoError(t, err)
+					conn.(*net.TCPConn).SetLinger(0) // close with RST, as a dropped connection does
+					conn.Close()
+					return
+				}
+
+				if tt.statusCode == 0 && !tt.resetFirst {
 					// Simulate timeout by hanging the request
 					time.Sleep(150 * time.Millisecond) // Longer than client timeout
 					return
@@ -1179,7 +1196,7 @@ func TestDirectTransmissionRetryLogic(t *testing.T) {
 			dt.enableCompression = tt.enableCompress
 
 			// Set shorter timeout for timeout test cases
-			if tt.statusCode == 0 {
+			if tt.statusCode == 0 && !tt.resetFirst {
 				dt.httpClient.Timeout = 100 * time.Millisecond
 			}
 
@@ -1547,6 +1564,66 @@ func BenchmarkTransmissionComparison(b *testing.B) {
 			})
 		})
 	}
+}
+
+// Exercise Go's HTTP/2 transport producing the errors we recognize as dropped
+// connections, so we catch wording changes in the messages we string match on.
+func TestIsConnectionDropped(t *testing.T) {
+	t.Run("client closes the connection mid-request", func(t *testing.T) {
+		err := errWhenConnectionDroppedBy(t, func(_ *httptest.Server, conn *http.ClientConn) {
+			conn.Close()
+		})
+		require.ErrorContains(t, err, "client connection force closed")
+		assert.True(t, isConnectionDropped(err))
+	})
+
+	t.Run("server sends GOAWAY, then closes mid-request", func(t *testing.T) {
+		err := errWhenConnectionDroppedBy(t, func(s *httptest.Server, _ *http.ClientConn) {
+			go s.Config.Shutdown(context.Background()) // sends GOAWAY
+			time.Sleep(50 * time.Millisecond)
+			s.CloseClientConnections()
+		})
+		require.ErrorContains(t, err, "server sent GOAWAY and closed the connection")
+		assert.True(t, isConnectionDropped(err))
+	})
+
+	t.Run("other errors are not dropped connections", func(t *testing.T) {
+		assert.False(t, isConnectionDropped(errors.New("dial tcp 10.0.0.1:443: connect: connection refused")))
+		assert.False(t, isConnectionDropped(nil))
+	})
+}
+
+// errWhenConnectionDroppedBy returns the error Go's HTTP/2 transport produces
+// for a request whose connection drops before the response arrives. It sends a
+// request to an HTTP/2 server whose handler never responds, and calls a
+// supplied drop function once the handler has received the request.
+//
+// Supply a drop function that closes the connection in a way that provokes the
+// request failure you wish to test. The connection can be closed from the
+// client side with conn or the server side with s. If drop doesn't close the
+// connection, the request fails after 5 seconds with a context deadline error.
+func errWhenConnectionDroppedBy(t *testing.T, drop func(s *httptest.Server, conn *http.ClientConn)) error {
+	var server *httptest.Server
+	var conn *http.ClientConn
+	server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		drop(server, conn)
+		<-r.Context().Done() // never respond
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+
+	transport := server.Client().Transport.(*http.Transport)
+	conn, err := transport.NewClientConn(context.Background(), "https", server.Listener.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", server.URL, nil)
+	require.NoError(t, err)
+	_, err = conn.RoundTrip(req)
+	return err
 }
 
 func TestBuildRequestURL(t *testing.T) {
