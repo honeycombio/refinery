@@ -751,12 +751,10 @@ type httpError interface {
 	Timeout() bool
 }
 
-// isConnectionDropped reports whether err means the connection closed before a
-// response arrived. An AWS ALB closes an HTTP/2 connection after 10,000 requests;
-// a write that races the close fails with a broken pipe or reset, and Go then
-// fails every other request in flight on that connection. Go does not retry
-// these, so we do. The server may already have processed the batch, so a retry
-// can occasionally send it twice.
+// isConnectionDropped reports whether err means the connection closed before
+// the response arrived. net/http doesn't retry these failed requests. The
+// server may already have accepted the batch, so a retry can result in
+// duplicates.
 func isConnectionDropped(err error) bool {
 	if err == nil {
 		return false
