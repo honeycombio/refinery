@@ -2,6 +2,18 @@
 
 While [CHANGELOG.md](./CHANGELOG.md) contains detailed documentation and links to all the source code changes in a given release, this document is intended to be aimed at a more comprehensible version of the contents of the release from the point of view of users of Refinery.
 
+## Unreleased
+
+### Rules Changes
+
+* **Changed**: sample rates below 1 now fail rules validation. This covers `SampleRate` in `DeterministicSampler` and `DynamicSampler`, `GoalSampleRate` in `EMADynamicSampler`, and a rule's `SampleRate` in `RulesBasedSampler`, including downstream samplers. Run `refinery --validate` against your rules before upgrading. Refinery won't start with an invalid rules file. A running node that loads one keeps its current rules and logs the validation error.
+
+  Some of these values crashed Refinery: a `DeterministicSampler` with `SampleRate: 0`, and a dynamic sampler with a negative rate. Others worked and need changing before you upgrade:
+
+  * A `DynamicSampler` `SampleRate` or `EMADynamicSampler` `GoalSampleRate` of 0 ran at the default rate of 10. Set it to 10 to keep the same sampling.
+  * A `DeterministicSampler` with a negative `SampleRate` kept every trace. Set it to 1.
+  * A rule with a `SampleRate` of 0 or less and no downstream sampler dropped every trace it matched. Use `Drop: true` instead.
+
 ## Version 3.5.1
 
 This patch release fixes connection churn between peers and includes several smaller fixes.
