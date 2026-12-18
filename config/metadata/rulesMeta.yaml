@@ -30,6 +30,8 @@ groups:
         type: int
         validations:
           - type: requiredInGroup
+          - type: minimum
+            arg: 1
         summary: is the sample rate to use.
         description: >
           The sample rate to use. It indicates a ratio, where one sample trace
@@ -40,7 +42,7 @@ groups:
           The sample rate is calculated from the trace ID, so all spans with the
           same trace ID will be sampled or not sampled together.
 
-          A `SampleRate` of `1` or less will keep all traces.
+          A `SampleRate` must be at least `1`. A `SampleRate` of `1` will keep all traces.
 
           Specifying this value is required.
   - name: DynamicSampler
@@ -62,6 +64,8 @@ groups:
         type: int
         validations:
           - type: requiredInGroup
+          - type: minimum
+            arg: 1
         summary: is the sample rate to use.
         description: $DeterministicSampler.SampleRate
       - name: ClearFrequency
@@ -178,6 +182,8 @@ groups:
         type: int
         validations:
           - type: requiredInGroup
+          - type: minimum
+            arg: 1
         summary: is the sample rate to use.
         description: $DeterministicSampler.SampleRate
       - name: AdjustmentInterval
@@ -583,6 +589,9 @@ groups:
           will be kept.
       - name: SampleRate
         type: int
+        validations:
+          - type: minimum
+            arg: 1
         summary: is the sample rate to use.
         description: >
           If the rule is matched, there is no Sampler specified, and the `Drop`
