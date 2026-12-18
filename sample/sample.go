@@ -351,8 +351,10 @@ func (d *dynsamplerMetricsRecorder) RecordMetrics(sampler dynsampler.Sampler, ke
 }
 
 // dynsamplerSampleRate is the sampling decision of every sampler backed by a
-// dynsampler: build the trace key, ask the dynsampler for a rate, roll the dice
-// and record the metrics. reason is returned as the sampler's reason.
+// dynsampler: build the trace key, ask the dynsampler for a rate (at least 1),
+// roll the dice, record the metrics and debug-log the decision. It also logs
+// when the key hits maxKeyLength distinct values. reason is returned as the
+// sampler's reason.
 func dynsamplerSampleRate(trace *types.Trace, tk *traceKey, ds dynsampler.Sampler, rec *dynsamplerMetricsRecorder, lg logger.Logger, reason string) (uint, bool, string, string) {
 	key, n := tk.build(trace)
 

@@ -37,8 +37,17 @@ func TestTotalThroughputAddSampleRateKeyToTrace(t *testing.T) {
 		})
 	}
 	sampler.Start()
-	sampler.GetSampleRate(trace)
+	rate, keep, reason, key := sampler.GetSampleRate(trace)
 
 	spans := trace.GetSpans()
 	assert.Len(t, spans, spanCount, "should have the same number of spans as input")
+	assert.Equal(t, uint(1), rate, "sample rate should be 1")
+	assert.True(t, keep)
+	assert.Equal(t, "totalthroughput", reason)
+	assert.Equal(t, "200•,", key)
+
+	assert.Equal(t, int64(1), metrics.CounterIncrements["totalthroughput_num_kept"])
+	assert.Equal(t, int64(0), metrics.CounterIncrements["totalthroughput_num_dropped"])
+	assert.Equal(t, []float64{1}, metrics.Histograms["totalthroughput_sample_rate"])
+	assert.Equal(t, []float64{1}, metrics.Histograms["totalthroughput_sampler_key_cardinality"])
 }
