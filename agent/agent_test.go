@@ -136,7 +136,6 @@ func TestAgentEffectiveConfigRedactsSecrets(t *testing.T) {
 
 	assert.NotContains(t, body, "send-key-secret")
 	assert.NotContains(t, body, "receive-key-other")
-	// A short key is reported as MaskAPIKey reports it, not in full.
 	assert.Contains(t, body, "SendKey: '****cret'")
 	assert.Contains(t, body, "- '****ther'")
 }

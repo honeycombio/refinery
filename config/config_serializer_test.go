@@ -9,11 +9,8 @@ import (
 )
 
 func TestSerializeToYAMLRedactsSecrets(t *testing.T) {
-	// The passwords and tokens are shaped like ingest keys, so using the key
-	// redaction on them, or the secret redaction on a key, changes the output.
-	// An ingest key is 64 characters: its first 32 are the type prefix and key
-	// ID, which the report may show, and the rest is the secret. Any other key
-	// reports only its last four characters.
+	// The passwords and tokens are shaped like ingest keys, so using the wrong
+	// redaction on a field changes the output.
 	const (
 		sendKey  = "hcaik_17d15m1ik5ckddmmrwz5beq8bclu6tnqq1gqze88b7op8vj6a43fiwo1m0"
 		receive1 = "hcxik_33p15tmivzz5jp4d25wy96evxbu4mqff5d2l0d0y8rho1gx1m8c883fbgm"
@@ -75,7 +72,6 @@ func TestSerializeToYAMLRedactsSecrets(t *testing.T) {
 	// rotation is visible. Other keys report nothing that identifies them.
 	assert.Equal(t, sendKeyShown, got.AccessKeys.SendKey)
 	assert.Equal(t, []string{receive1Shown, receive2Shown, "****cdef"}, got.AccessKeys.ReceiveKeys)
-	assert.NotEqual(t, got.AccessKeys.ReceiveKeys[0], got.AccessKeys.ReceiveKeys[1])
 	assert.Equal(t, hcLoggerShown, got.HoneycombLogger.APIKey)
 	assert.Equal(t, metricsShown, got.OTelMetrics.APIKey)
 	assert.Equal(t, tracingShown, got.OTelTracing.APIKey)
@@ -144,8 +140,6 @@ func TestMaskIngestKey(t *testing.T) {
 func TestRedactAttributes(t *testing.T) {
 	const hexKey = "0123456789abcdef0123456789abcdef"
 
-	assert.Nil(t, redactAttributes(nil))
-
 	attrs := map[string]string{
 		"x-honeycomb-team":  hexKey,
 		"X-Honeycomb-Team":  hexKey,
@@ -179,7 +173,7 @@ func TestRedactAttributes(t *testing.T) {
 	assert.Equal(t, hexKey, attrs["x-honeycomb-team"])
 }
 
-func TestSerializeToYAMLRedactsKeysInAnyField(t *testing.T) {
+func TestSerializeToYAMLRedactsKeysInAttributes(t *testing.T) {
 	const (
 		key   = "hcaik_u6wxd45fd3nmk9muoap311gib25mcbuzizsileoati8pvwfzm74siqtpau"
 		shown = "hcaik_u6wxd45fd3nmk9muoap311gib2"

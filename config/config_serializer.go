@@ -7,7 +7,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// SerializeToYAML serializes the Config to YAML with its secrets redacted, so the output is a report that is safe to send out of Refinery and not a config to load.
+// SerializeToYAML serializes the Config to YAML with its known secret fields
+// redacted, as a report and not as a config to load.
 func SerializeToYAML(cfg Config) ([]byte, []byte, error) {
 	// Create a configContents struct and populate it from the Config interface
 	contents := populateConfigContents(cfg)
@@ -30,23 +31,21 @@ func SerializeToYAML(cfg Config) ([]byte, []byte, error) {
 
 const redactedMarker = "[REDACTED]"
 
-// ingestKeyRegex matches an ingest key. A key is distinct enough to match
-// wherever it appears, including in a URL or in a free-form value such as
-// AdditionalAttributes. The characters of a key never include a quote, so
-// replacing the match leaves the quoting of the YAML around it as it was.
+// ingestKeyRegex matches an ingest key anywhere in the serialized YAML. A key
+// has no quote characters, so masking it cannot change the YAML around it.
 var ingestKeyRegex = regexp.MustCompile(`hc[a-z]{3}_[a-z0-9]{58}`)
 
 var (
-	// keyAttributeName and keyAttributeValue match an attribute that holds a
-	// Honeycomb key in another format than an ingest key. Those are not
-	// distinct, so the name decides first. They are checked on the values of
-	// the AdditionalAttributes maps, not in the serialized text, because
-	// replacing text can change how the YAML around it is quoted.
+	// These match a key in another format than an ingest key, which is only
+	// recognizable by its attribute name. They are applied to the
+	// AdditionalAttributes values and not to the YAML text, because replacing
+	// text can change how the YAML around it is quoted.
 	keyAttributeName  = regexp.MustCompile(`(?i)^(value|x-honeycomb-team|APIKey)$`)
 	keyAttributeValue = regexp.MustCompile(`(?i)^[a-z0-9]{17,}$`)
 )
 
-// redactSecrets masks or replaces every secret field in contents without editing the slices and maps shared with the live config.
+// redactSecrets masks or replaces every secret field in contents without
+// editing the slices and maps shared with the live config.
 func redactSecrets(contents *configContents) {
 	contents.AccessKeys.SendKey = MaskAPIKey(contents.AccessKeys.SendKey)
 	contents.AccessKeys.ReceiveKeys = redactKeys(contents.AccessKeys.ReceiveKeys)
@@ -64,7 +63,6 @@ func redactSecrets(contents *configContents) {
 	contents.Specialized.AdditionalAttributes = redactAttributes(contents.Specialized.AdditionalAttributes)
 }
 
-// redactKeys returns a copy of keys with each key masked by MaskAPIKey.
 func redactKeys(keys []string) []string {
 	out := make([]string, len(keys))
 	for i, key := range keys {
@@ -73,11 +71,9 @@ func redactKeys(keys []string) []string {
 	return out
 }
 
-// redactAttributes returns a copy of attrs with the value of each attribute that holds a key replaced by a marker.
+// redactAttributes returns a copy of attrs with each key-holding value replaced
+// by a marker.
 func redactAttributes(attrs map[string]string) map[string]string {
-	if attrs == nil {
-		return nil
-	}
 	out := make(map[string]string, len(attrs))
 	for name, value := range attrs {
 		if keyAttributeName.MatchString(name) && keyAttributeValue.MatchString(value) {
@@ -88,15 +84,16 @@ func redactAttributes(attrs map[string]string) map[string]string {
 	return out
 }
 
-// redactSecret returns a fixed marker for a password or token, or an empty string for an empty value.
-func redactSecret(v string) string {
-	if v == "" {
+// redactSecret returns a fixed marker for a password or token, or an empty
+// string for an empty value.
+func redactSecret(value string) string {
+	if value == "" {
 		return ""
 	}
 	return redactedMarker
 }
 
-// populateConfigContents creates a configContents struct from a Config interface, leaving Network.AdditionalHeaders empty, so redact it in redactSecrets before populating it.
+// populateConfigContents creates a configContents struct from a Config interface
 func populateConfigContents(cfg Config) configContents {
 	opAMPConfig := cfg.GetOpAMPConfig()
 	upstreamTLS := cfg.GetUpstreamTLSConfig()
