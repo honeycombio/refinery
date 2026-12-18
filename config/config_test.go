@@ -540,6 +540,32 @@ func TestMaxIdleConnsPerHost(t *testing.T) {
 	assert.Contains(t, err.Error(), "MaxIdleConnsPerHost")
 }
 
+func TestSampleRateMustBeAtLeastOne(t *testing.T) {
+	samplers := map[string]string{
+		"DeterministicSampler": "DeterministicSampler:\n      SampleRate: %d",
+		"DynamicSampler":       "DynamicSampler:\n      SampleRate: %d\n      FieldList: [a]",
+		"EMADynamicSampler":    "EMADynamicSampler:\n      GoalSampleRate: %d\n      FieldList: [a]",
+		"rule SampleRate":      "RulesBasedSampler:\n      Rules:\n        - Name: r\n          SampleRate: %d",
+		"downstream sampler":   "RulesBasedSampler:\n      Rules:\n        - Name: r\n          Sampler:\n            DeterministicSampler:\n              SampleRate: %d",
+	}
+	cm := makeYAML("General.ConfigurationVersion", 2)
+	for name, sampler := range samplers {
+		for _, rate := range []int{-1, 0, 1, 2} {
+			t.Run(fmt.Sprintf("%s/%d", name, rate), func(t *testing.T) {
+				rm := "RulesVersion: 2\nSamplers:\n  __default__:\n    " + fmt.Sprintf(sampler, rate) + "\n"
+				config, rules := createTempConfigs(t, cm, rm)
+				_, err := getConfig([]string{"--config", config, "--rules_config", rules})
+				if rate < 1 {
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), "must be at least 1")
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	}
+}
+
 func TestDryRun(t *testing.T) {
 	cm := makeYAML("General.ConfigurationVersion", 2, "Debugging.DryRun", true)
 	rm := makeYAML("ConfigVersion", 2)

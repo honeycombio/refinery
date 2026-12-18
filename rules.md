@@ -3,7 +3,7 @@
 # Honeycomb Refinery Rules Documentation
 
 This is the documentation for the rules configuration for Honeycomb's Refinery.
-It was automatically generated on 2026-11-23 at 17:13:05 UTC.
+It was automatically generated on 2026-12-18 at 13:04:52 UTC.
 
 ## The Rules file
 
@@ -72,7 +72,8 @@ It indicates a ratio, where one sample trace is kept for every N traces seen.
 For example, a `SampleRate` of `30` will keep 1 out of every 30 traces.
 The choice on whether to keep any specific trace is random, so the rate is approximate.
 The sample rate is calculated from the trace ID, so all spans with the same trace ID will be sampled or not sampled together.
-A `SampleRate` of `1` or less will keep all traces.
+A `SampleRate` must be at least `1`.
+A `SampleRate` of `1` will keep all traces.
 Specifying this value is required.
 
 Type: `int`
@@ -96,7 +97,8 @@ It indicates a ratio, where one sample trace is kept for every N traces seen.
 For example, a `SampleRate` of `30` will keep 1 out of every 30 traces.
 The choice on whether to keep any specific trace is random, so the rate is approximate.
 The sample rate is calculated from the trace ID, so all spans with the same trace ID will be sampled or not sampled together.
-A `SampleRate` of `1` or less will keep all traces.
+A `SampleRate` must be at least `1`.
+A `SampleRate` of `1` will keep all traces.
 Specifying this value is required.
 
 Type: `int`
@@ -171,7 +173,8 @@ It indicates a ratio, where one sample trace is kept for every N traces seen.
 For example, a `SampleRate` of `30` will keep 1 out of every 30 traces.
 The choice on whether to keep any specific trace is random, so the rate is approximate.
 The sample rate is calculated from the trace ID, so all spans with the same trace ID will be sampled or not sampled together.
-A `SampleRate` of `1` or less will keep all traces.
+A `SampleRate` must be at least `1`.
+A `SampleRate` of `1` will keep all traces.
 Specifying this value is required.
 
 Type: `int`
