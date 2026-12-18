@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/honeycombio/refinery/config"
 	"github.com/honeycombio/refinery/logger"
@@ -27,6 +28,32 @@ func TestInitialization(t *testing.T) {
 
 	assert.Equal(t, 10, ds.sampleRate, "upper bound should be correctly calculated")
 	assert.Equal(t, uint32(math.MaxUint32/10), ds.upperBound, "upper bound should be correctly calculated")
+}
+
+// TestSampleRateOneOrLessKeepsEverything verifies that a SampleRate of 1 or
+// less keeps every trace, and that a SampleRate of 0 doesn't panic in Start.
+func TestSampleRateOneOrLessKeepsEverything(t *testing.T) {
+	for _, sampleRate := range []int{1, 0, -1} {
+		t.Run(fmt.Sprintf("SampleRate=%d", sampleRate), func(t *testing.T) {
+			ds := &DeterministicSampler{
+				Config: &config.DeterministicSamplerConfig{
+					SampleRate: sampleRate,
+				},
+				Logger: &logger.NullLogger{},
+			}
+
+			require.NotPanics(t, func() {
+				require.NoError(t, ds.Start())
+			})
+
+			for _, traceID := range []string{"abc123", "def456", "ghi789"} {
+				rate, keep, reason, _ := ds.GetSampleRate(&types.Trace{TraceID: traceID})
+				assert.Equal(t, uint(1), rate)
+				assert.True(t, keep)
+				assert.Equal(t, "deterministic/always", reason)
+			}
+		})
+	}
 }
 
 // TestGetSampleRate verifies the same trace ID gets the same response

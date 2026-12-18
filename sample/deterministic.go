@@ -29,6 +29,11 @@ func (d *DeterministicSampler) Start() error {
 	d.Logger.Debug().Logf("Starting DeterministicSampler")
 	defer func() { d.Logger.Debug().Logf("Finished starting DeterministicSampler") }()
 	d.sampleRate = d.Config.SampleRate
+	// A SampleRate of 1 or less keeps every trace. Clamp it here so a
+	// SampleRate of 0 doesn't divide by zero below.
+	if d.sampleRate < 1 {
+		d.sampleRate = 1
+	}
 	if d.Metrics == nil {
 		d.Metrics = &metrics.NullMetrics{}
 	}
