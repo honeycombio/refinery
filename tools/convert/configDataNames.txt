@@ -1,5 +1,5 @@
 # Names of groups and fields in the new config file format.
-# Automatically generated on 2026-11-11 at 14:18:16 UTC.
+# Automatically generated on 2026-11-23 at 17:13:02 UTC.
 
 General:
   - ConfigurationVersion
@@ -20,9 +20,17 @@ Network:
 
   - HTTPIdleTimeout
 
+  - MaxIdleConnsPerHost
+
   - HoneycombAPI
 
   - AdditionalHeaders
+
+  - UpstreamTLSCertFile
+
+  - UpstreamTLSKeyFile
+
+  - UpstreamTLSCAFile
 
 
 OpAMP:

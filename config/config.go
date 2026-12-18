@@ -44,6 +44,10 @@ type Config interface {
 	// GetHTTPIdleTimeout returns the idle timeout for refinery's HTTP server
 	GetHTTPIdleTimeout() time.Duration
 
+	// GetMaxIdleConnsPerHost returns how many idle connections Refinery keeps
+	// open to each peer and to the upstream API
+	GetMaxIdleConnsPerHost() int
+
 	// GetCompressPeerCommunication will be true if refinery should compress
 	// data before forwarding it to a peer.
 	GetCompressPeerCommunication() bool
@@ -202,6 +206,19 @@ func WithRulesData(in configData) ReloadedConfigDataOption {
 	return func(c *ReloadedConfigData) {
 		c.rules = append(c.rules, in)
 	}
+}
+
+// MaskAPIKey returns a form of the key that is safe to log. An ingest key is a
+// 32-character key ID followed by a 32-character secret, so only the ID is kept.
+// Any other key keeps only its last four characters.
+func MaskAPIKey(key string) string {
+	if len(key) == 64 && key[:2] == "hc" && key[5] == '_' {
+		return key[:32]
+	}
+	if len(key) < 8 {
+		return "****"
+	}
+	return "****" + key[len(key)-4:]
 }
 
 func IsLegacyAPIKey(key string) bool {
