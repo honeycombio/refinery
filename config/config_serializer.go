@@ -2,19 +2,23 @@ package config
 
 import (
 	"fmt"
+	"regexp"
 
 	"gopkg.in/yaml.v3"
 )
 
-// SerializeToYAML serializes the Config to a YAML string
+// SerializeToYAML serializes the Config to YAML with its known secret fields
+// redacted, as a report and not as a config to load.
 func SerializeToYAML(cfg Config) ([]byte, []byte, error) {
 	// Create a configContents struct and populate it from the Config interface
 	contents := populateConfigContents(cfg)
+	redactSecrets(&contents)
 
 	yamlBytes, err := yaml.Marshal(contents)
 	if err != nil {
 		return nil, nil, fmt.Errorf("error serializing config to YAML: %w", err)
 	}
+	yamlBytes = []byte(ingestKeyRegex.ReplaceAllStringFunc(string(yamlBytes), MaskAPIKey))
 
 	rules := cfg.GetAllSamplerRules()
 	rulesYamlBytes, err := yaml.Marshal(rules)
@@ -23,6 +27,70 @@ func SerializeToYAML(cfg Config) ([]byte, []byte, error) {
 	}
 
 	return yamlBytes, rulesYamlBytes, nil
+}
+
+const redactedMarker = "[REDACTED]"
+
+// ingestKeyRegex matches an ingest key anywhere in the serialized YAML. A key
+// has no quote characters, so masking it cannot change the YAML around it.
+var ingestKeyRegex = regexp.MustCompile(`hc[a-z]{3}_[a-z0-9]{58}`)
+
+var (
+	// These match a key in another format than an ingest key, which is only
+	// recognizable by its attribute name. They are applied to the
+	// AdditionalAttributes values and not to the YAML text, because replacing
+	// text can change how the YAML around it is quoted.
+	keyAttributeName  = regexp.MustCompile(`(?i)^(value|x-honeycomb-team|APIKey)$`)
+	keyAttributeValue = regexp.MustCompile(`(?i)^[a-z0-9]{17,}$`)
+)
+
+// redactSecrets masks or replaces every secret field in contents without
+// editing the slices and maps shared with the live config.
+func redactSecrets(contents *configContents) {
+	contents.AccessKeys.SendKey = MaskAPIKey(contents.AccessKeys.SendKey)
+	contents.AccessKeys.ReceiveKeys = redactKeys(contents.AccessKeys.ReceiveKeys)
+	contents.HoneycombLogger.APIKey = MaskAPIKey(contents.HoneycombLogger.APIKey)
+	contents.OTelMetrics.APIKey = MaskAPIKey(contents.OTelMetrics.APIKey)
+	contents.OTelTracing.APIKey = MaskAPIKey(contents.OTelTracing.APIKey)
+
+	contents.Debugging.QueryAuthToken = redactSecret(contents.Debugging.QueryAuthToken)
+	contents.RedisPeerManagement.Username = redactSecret(contents.RedisPeerManagement.Username)
+	contents.RedisPeerManagement.Password = redactSecret(contents.RedisPeerManagement.Password)
+	contents.RedisPeerManagement.AuthCode = redactSecret(contents.RedisPeerManagement.AuthCode)
+
+	contents.HoneycombLogger.AdditionalAttributes = redactAttributes(contents.HoneycombLogger.AdditionalAttributes)
+	contents.OTelMetrics.AdditionalAttributes = redactAttributes(contents.OTelMetrics.AdditionalAttributes)
+	contents.Specialized.AdditionalAttributes = redactAttributes(contents.Specialized.AdditionalAttributes)
+}
+
+func redactKeys(keys []string) []string {
+	out := make([]string, len(keys))
+	for i, key := range keys {
+		out[i] = MaskAPIKey(key)
+	}
+	return out
+}
+
+// redactAttributes returns a copy of attrs with each key-holding value replaced
+// by a marker.
+func redactAttributes(attrs map[string]string) map[string]string {
+	out := make(map[string]string, len(attrs))
+	for name, value := range attrs {
+		if keyAttributeName.MatchString(name) && keyAttributeValue.MatchString(value) {
+			value = redactedMarker
+		}
+		out[name] = value
+	}
+	return out
+}
+
+// redactSecret returns a fixed marker for a password or token, or an empty
+// string for an empty value.
+func redactSecret(value string) string {
+	if value == "" {
+		return ""
+	}
+	return redactedMarker
 }
 
 // populateConfigContents creates a configContents struct from a Config interface
