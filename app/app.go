@@ -131,12 +131,13 @@ func (a *App) logUpstreamTLS() {
 	if err1 != nil || err2 != nil || loggerURL.Scheme != "https" || hostPort(loggerURL) == hostPort(apiURL) {
 		return
 	}
-	msg := "HoneycombLogger.APIHost is not Network.HoneycombAPI; Honeycomb logger output is verified against UpstreamTLSCAFile and may fail to send"
+	// a constant format string gives this one-off warning its own Honeycomb logger sampler key
+	const msg = "HoneycombLogger.APIHost is not Network.HoneycombAPI; Honeycomb logger output is verified against UpstreamTLSCAFile and may fail to send"
 	a.Logger.Warn().WithFields(map[string]interface{}{
 		"ca_file":                  upstreamTLS.CAFile,
 		"honeycomb_logger_apihost": loggerHost,
 		"honeycomb_api":            a.Config.GetHoneycombAPI(),
-	}).Logf("%s", msg)
+	}).Logf(msg)
 	// also print it, since the Honeycomb logger may be unable to deliver it
 	fmt.Fprintf(os.Stderr, "WARNING: %s (HoneycombLogger.APIHost=%s, Network.HoneycombAPI=%s)\n", msg, loggerHost, a.Config.GetHoneycombAPI())
 }
