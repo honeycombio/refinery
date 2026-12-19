@@ -29,6 +29,7 @@ const (
 	NotExists      = "not-exists"
 	HasRootSpan    = "has-root-span"
 	MatchesRegexp  = "matches"
+	DoesNotMatch   = "does-not-match"
 	In             = "in"
 	NotIn          = "not-in"
 )
@@ -444,8 +445,8 @@ func (r *RulesBasedSamplerCondition) setMatchesFunction() error {
 		if err != nil {
 			return err
 		}
-	case MatchesRegexp:
-		err := setRegexStringMatchOperator(r)
+	case MatchesRegexp, DoesNotMatch:
+		err := setRegexStringMatchOperator(r, r.Operator)
 		if err != nil {
 			return err
 		}
@@ -789,17 +790,25 @@ func setInBasedOperators(r *RulesBasedSamplerCondition, condition string) error 
 	return nil
 }
 
-func setRegexStringMatchOperator(r *RulesBasedSamplerCondition) error {
+func setRegexStringMatchOperator(r *RulesBasedSamplerCondition, condition string) error {
 	conditionValue := convertToString(r.Value)
 
 	regex, err := regexp.Compile(conditionValue)
 	if err != nil {
-		return fmt.Errorf("'matches' pattern must be a valid Go regexp, but was '%s'", r.Value)
+		return fmt.Errorf("'%s' pattern must be a valid Go regexp, but was '%s'", condition, r.Value)
 	}
 
-	r.Matches = func(spanValue any, exists bool) bool {
-		s := convertToString(spanValue)
-		return regex.MatchString(s)
+	switch condition {
+	case MatchesRegexp:
+		r.Matches = func(spanValue any, exists bool) bool {
+			s := convertToString(spanValue)
+			return regex.MatchString(s)
+		}
+	case DoesNotMatch:
+		// a span without the field does not match, as the rules documentation says
+		r.Matches = func(spanValue any, exists bool) bool {
+			return exists && !regex.MatchString(convertToString(spanValue))
+		}
 	}
 
 	return nil
