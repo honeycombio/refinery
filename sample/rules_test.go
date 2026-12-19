@@ -2222,6 +2222,65 @@ func TestRegexpRules(t *testing.T) {
 	}
 }
 
+func TestDoesNotMatchRules(t *testing.T) {
+	mockCfg := &config.MockConfig{}
+	testdata := []struct {
+		name  string
+		spans []map[string]any
+		rate  uint
+	}{
+		{"value does not match", []map[string]any{{"test": "/login"}}, 10},
+		{"value matches", []map[string]any{{"test": "/health"}}, 1},
+		{"number is compared as a string", []map[string]any{{"test": 123}}, 10},
+		{"empty string does not match", []map[string]any{{"test": ""}}, 10},
+		{"field is missing", []map[string]any{{"other": "/login"}}, 1},
+		{"field is missing on one span and matches on the other", []map[string]any{{"other": "/login"}, {"test": "/health"}}, 1},
+		{"one of two spans does not match", []map[string]any{{"test": "/health"}, {"test": "/login"}}, 10},
+	}
+
+	testMetrics := &metrics.MockMetrics{}
+	testMetrics.Start()
+
+	for _, d := range testdata {
+		for _, scope := range []string{"trace", "span"} {
+			t.Run(d.name+"/"+scope, func(t *testing.T) {
+				sampler := &RulesBasedSampler{
+					Config: &config.RulesBasedSamplerConfig{
+						Rules: []*config.RulesBasedSamplerRule{
+							{
+								Name:       d.name,
+								SampleRate: 10,
+								Scope:      scope,
+								Conditions: []*config.RulesBasedSamplerCondition{
+									{
+										Field:    "test",
+										Operator: config.DoesNotMatch,
+										Value:    "^/health",
+									},
+								},
+							},
+						},
+					},
+					Logger:  &logger.NullLogger{},
+					Metrics: testMetrics,
+				}
+				sampler.Start()
+
+				trace := &types.Trace{}
+				for _, fields := range d.spans {
+					trace.AddSpan(&types.Span{Event: &types.Event{Data: types.NewPayload(mockCfg, fields)}})
+				}
+
+				rate, _, _, _ := sampler.GetSampleRate(trace)
+				assert.Equal(t, d.rate, rate)
+			})
+		}
+	}
+
+	invalid := &config.RulesBasedSamplerCondition{Field: "test", Operator: config.DoesNotMatch, Value: "[a-z+"}
+	assert.ErrorContains(t, invalid.Init(), "'does-not-match' pattern must be a valid Go regexp")
+}
+
 func TestRulesWithDeterministicSampler(t *testing.T) {
 	mockCfg := &config.MockConfig{}
 	data := []TestRulesData{

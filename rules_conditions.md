@@ -220,7 +220,7 @@ Comparisons are exact. For strings, comparisons are also case-sensitive.
 
 
 
-For most cases, use negative operators (`!=`, `does-not-contain`, `not-exists`,
+For most cases, use negative operators (`!=`, `does-not-contain`, `does-not-match`, `not-exists`,
 and `not-in`) in a rule with a scope of "span".
 WARNING: Rules can have `Scope: trace` or `Scope: span`.
 Using a negative operator with `Scope: trace` will cause the condition be true if **any** single span in the entire trace matches.
@@ -292,6 +292,16 @@ Example:
  ```
 
 Values are always coerced to strings -- the `Datatype` parameter is ignored.
+
+### `does-not-match`
+
+Tests if the span value specified by the `Field` parameter does not match the regular expression specified by the `Value` parameter.
+The regular expressions are the same as for [`matches`](#matches).
+A span that does not have the field does not satisfy the condition.
+
+Values are always coerced to strings -- the `Datatype` parameter is ignored.
+
+For most cases, use `does-not-match` in a rule with a scope of "span".
 
 ## `Value`
 
