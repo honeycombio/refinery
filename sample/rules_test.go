@@ -3166,3 +3166,70 @@ func TestRulesBasedSamplerGivesEachRuleItsOwnDynsampler(t *testing.T) {
 	assert.Same(t, rule1Sampler.dynsampler, second.samplers[rule1Key].(*DynamicSampler).dynsampler)
 	assert.Same(t, rule2Sampler.dynsampler, second.samplers[rule2Key].(*DynamicSampler).dynsampler)
 }
+
+func TestRulesDoNotMatchMissingFields(t *testing.T) {
+	mockCfg := &config.MockConfig{}
+	testdata := []struct {
+		operator string
+		datatype string
+		value    any
+	}{
+		{config.NEQ, "string", "abc"},
+		{config.LT, "string", "abc"},
+		{config.LTE, "string", "abc"},
+		{config.GT, "string", "0"},
+		{config.GTE, "string", "0"},
+		{config.StartsWith, "", "<"},
+		{config.Contains, "", "nil"},
+		{config.DoesNotContain, "", "abc"},
+		{config.MatchesRegexp, "", `^[^/]*$`},
+		{config.In, "", []any{"<nil>"}},
+		{config.NotIn, "", []any{"abc"}},
+		{config.NotIn, "int", []any{1}},
+		{config.NotIn, "float", []any{1.5}},
+	}
+
+	testMetrics := &metrics.MockMetrics{}
+	testMetrics.Start()
+
+	for _, scope := range []string{"trace", "span"} {
+		for _, d := range testdata {
+			t.Run(fmt.Sprintf("%s %s %s", scope, d.operator, d.datatype), func(t *testing.T) {
+				sampler := &RulesBasedSampler{
+					Config: &config.RulesBasedSamplerConfig{
+						Rules: []*config.RulesBasedSamplerRule{
+							{
+								Name:       "missing field",
+								SampleRate: 10,
+								Scope:      scope,
+								Conditions: []*config.RulesBasedSamplerCondition{
+									{
+										Field:    "test",
+										Operator: d.operator,
+										Datatype: d.datatype,
+										Value:    d.value,
+									},
+								},
+							},
+						},
+					},
+					Logger:  &logger.NullLogger{},
+					Metrics: testMetrics,
+				}
+				require.NoError(t, sampler.Start())
+
+				trace := &types.Trace{}
+				trace.AddSpan(&types.Span{
+					Event: &types.Event{
+						Data: types.NewPayload(mockCfg, map[string]interface{}{
+							"other": "value",
+						}),
+					},
+				})
+
+				rate, _, reason, _ := sampler.GetSampleRate(trace)
+				assert.Equal(t, uint(1), rate, reason)
+			})
+		}
+	}
+}

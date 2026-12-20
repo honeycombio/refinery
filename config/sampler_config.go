@@ -526,32 +526,32 @@ func setCompareOperators(r *RulesBasedSamplerCondition, condition string) error 
 		switch condition {
 		case NEQ:
 			r.Matches = func(spanValue any, exists bool) bool {
-				return convertToString(spanValue) != conditionValue
+				return exists && convertToString(spanValue) != conditionValue
 			}
 			return nil
 		case EQ:
 			r.Matches = func(spanValue any, exists bool) bool {
-				return convertToString(spanValue) == conditionValue
+				return exists && convertToString(spanValue) == conditionValue
 			}
 			return nil
 		case GT:
 			r.Matches = func(spanValue any, exists bool) bool {
-				return convertToString(spanValue) > conditionValue
+				return exists && convertToString(spanValue) > conditionValue
 			}
 			return nil
 		case GTE:
 			r.Matches = func(spanValue any, exists bool) bool {
-				return convertToString(spanValue) >= conditionValue
+				return exists && convertToString(spanValue) >= conditionValue
 			}
 			return nil
 		case LT:
 			r.Matches = func(spanValue any, exists bool) bool {
-				return convertToString(spanValue) < conditionValue
+				return exists && convertToString(spanValue) < conditionValue
 			}
 			return nil
 		case LTE:
 			r.Matches = func(spanValue any, exists bool) bool {
-				return convertToString(spanValue) <= conditionValue
+				return exists && convertToString(spanValue) <= conditionValue
 			}
 			return nil
 		}
@@ -702,15 +702,15 @@ func setMatchStringBasedOperators(r *RulesBasedSamplerCondition, condition strin
 	switch condition {
 	case StartsWith:
 		r.Matches = func(spanValue any, exists bool) bool {
-			return strings.HasPrefix(convertToString(spanValue), conditionValue)
+			return exists && strings.HasPrefix(convertToString(spanValue), conditionValue)
 		}
 	case Contains:
 		r.Matches = func(spanValue any, exists bool) bool {
-			return strings.Contains(convertToString(spanValue), conditionValue)
+			return exists && strings.Contains(convertToString(spanValue), conditionValue)
 		}
 	case DoesNotContain:
 		r.Matches = func(spanValue any, exists bool) bool {
-			return !strings.Contains(convertToString(spanValue), conditionValue)
+			return exists && !strings.Contains(convertToString(spanValue), conditionValue)
 		}
 	}
 
@@ -779,10 +779,12 @@ func setInBasedOperators(r *RulesBasedSamplerCondition, condition string) error 
 
 	switch condition {
 	case In:
-		r.Matches = matches
+		r.Matches = func(spanValue any, exists bool) bool {
+			return exists && matches(spanValue, exists)
+		}
 	case NotIn:
 		r.Matches = func(spanValue any, exists bool) bool {
-			return !matches(spanValue, exists)
+			return exists && !matches(spanValue, exists)
 		}
 	}
 
@@ -799,7 +801,7 @@ func setRegexStringMatchOperator(r *RulesBasedSamplerCondition) error {
 
 	r.Matches = func(spanValue any, exists bool) bool {
 		s := convertToString(spanValue)
-		return regex.MatchString(s)
+		return exists && regex.MatchString(s)
 	}
 
 	return nil
