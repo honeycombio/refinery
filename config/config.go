@@ -52,7 +52,7 @@ type Config interface {
 	// data before forwarding it to a peer.
 	GetCompressPeerCommunication() bool
 
-	// GetGRPCEnabled returns or not the GRPC server is enabled.
+	// GetGRPCEnabled returns whether or not the GRPC server is enabled.
 	GetGRPCEnabled() bool
 
 	// GetGRPCListenAddr returns the address and port on which to listen for
@@ -136,7 +136,7 @@ type Config interface {
 
 	GetRedisIdentifier() string
 
-	// GetDebugServiceAddr sets the IP and port the debug service will run on (you must provide the
+	// GetDebugServiceAddr returns the IP and port the debug service will run on (you must provide the
 	// command line flag -d to start the debug service)
 	GetDebugServiceAddr() string
 
