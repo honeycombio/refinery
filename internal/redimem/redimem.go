@@ -66,7 +66,7 @@ func (rm *RedisMembership) validateDefaults() error {
 	}
 	if rm.Pool == nil {
 		// TODO put a mute pool in here or something that will safely noop and not panic
-		return errors.New("can't use RedisMembership with an unitialized Redis pool")
+		return errors.New("can't use RedisMembership with an uninitialized Redis pool")
 	}
 	return nil
 }
