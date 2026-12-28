@@ -325,6 +325,12 @@ func extractValueFromSpan(
 				*target = jsonStr
 			}
 			result := gjson.GetBytes(*target, field)
+			// The name of the field holding the nested JSON can itself contain dots.
+			for i := 0; i < len(field) && !result.Exists(); i++ {
+				if field[i] == '.' {
+					result = gjson.GetBytes(*target, gjson.Escape(field[:i])+field[i:])
+				}
+			}
 			if result.Exists() {
 				return result.String(), true, false
 			}

@@ -1064,6 +1064,140 @@ func TestRulesWithNestedFields(t *testing.T) {
 			ExpectedRate:      10,
 			ExpectedKeyFields: []string{"test.test1", "test.test2"},
 		},
+		{
+			Rules: &config.RulesBasedSamplerConfig{
+				Rules: []*config.RulesBasedSamplerRule{
+					{
+						Name:       "dotted nested field",
+						SampleRate: 10,
+						Conditions: []*config.RulesBasedSamplerCondition{
+							{
+								Field:    "http.request.headers.User-Agent",
+								Operator: config.EQ,
+								Value:    "curl",
+							},
+						},
+					},
+				},
+				CheckNestedFields: true,
+			},
+			Spans: []*types.Span{
+				{
+					Event: &types.Event{
+						Data: types.NewPayload(mockCfg, map[string]interface{}{
+							"http.request.headers": map[string]interface{}{
+								"User-Agent": "curl",
+							},
+						}),
+					},
+				},
+			},
+			ExpectedKeep:      true,
+			ExpectedRate:      10,
+			ExpectedKeyFields: []string{"http.request.headers.User-Agent"},
+		},
+		{
+			Rules: &config.RulesBasedSamplerConfig{
+				Rules: []*config.RulesBasedSamplerRule{
+					{
+						Name:       "dotted nested field deeper path",
+						SampleRate: 10,
+						Conditions: []*config.RulesBasedSamplerCondition{
+							{
+								Field:    "x.y.a.b",
+								Operator: config.EQ,
+								Value:    "curl",
+							},
+						},
+					},
+				},
+				CheckNestedFields: true,
+			},
+			Spans: []*types.Span{
+				{
+					Event: &types.Event{
+						Data: types.NewPayload(mockCfg, map[string]interface{}{
+							"x.y": map[string]interface{}{
+								"a": map[string]interface{}{
+									"b": "curl",
+								},
+							},
+						}),
+					},
+				},
+			},
+			ExpectedKeep:      true,
+			ExpectedRate:      10,
+			ExpectedKeyFields: []string{"x.y.a.b"},
+		},
+		{
+			Rules: &config.RulesBasedSamplerConfig{
+				Rules: []*config.RulesBasedSamplerRule{
+					{
+						Name:       "dotted nested field with sibling prefix",
+						SampleRate: 10,
+						Conditions: []*config.RulesBasedSamplerCondition{
+							{
+								Field:    "http.request.headers.User-Agent",
+								Operator: config.EQ,
+								Value:    "curl",
+							},
+						},
+					},
+				},
+				CheckNestedFields: true,
+			},
+			Spans: []*types.Span{
+				{
+					Event: &types.Event{
+						Data: types.NewPayload(mockCfg, map[string]interface{}{
+							"http.request": map[string]interface{}{
+								"id": "1",
+							},
+							"http.request.headers": map[string]interface{}{
+								"User-Agent": "curl",
+							},
+						}),
+					},
+				},
+			},
+			ExpectedKeep:      true,
+			ExpectedRate:      10,
+			ExpectedKeyFields: []string{"http.request.headers.User-Agent"},
+		},
+		{
+			Rules: &config.RulesBasedSamplerConfig{
+				Rules: []*config.RulesBasedSamplerRule{
+					{
+						Name:       "dotted nested field missing key",
+						SampleRate: 10,
+						Conditions: []*config.RulesBasedSamplerCondition{
+							{
+								Field:    "http.request.headers.Host",
+								Operator: config.EQ,
+								Value:    "example.com",
+							},
+						},
+					},
+				},
+				CheckNestedFields: true,
+			},
+			Spans: []*types.Span{
+				{
+					Event: &types.Event{
+						Data: types.NewPayload(mockCfg, map[string]interface{}{
+							"http.request.headers": map[string]interface{}{
+								"User-Agent": "curl",
+							},
+						}),
+					},
+				},
+			},
+			ExpectedKeep:      true,
+			ExpectedRate:      1,
+			ExpectedName:      "no rule matched",
+			ExpectedKeyFields: []string{"http.request.headers.Host"},
+		},
 	}
 
 	testMetrics := &metrics.MockMetrics{}
@@ -1165,6 +1299,18 @@ func TestRulesWithNestedRootFields(t *testing.T) {
 			noRoot:    true,
 			wantMatch: true,
 		},
+		{
+			name:      "root prefixed dotted nested field",
+			fields:    []string{"root.http.request.headers.User-Agent"},
+			value:     "curl",
+			wantMatch: true,
+		},
+		{
+			name:      "root prefixed dotted nested field missing key",
+			fields:    []string{"root.http.request.headers.Host"},
+			value:     "example.com",
+			wantMatch: false,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -1194,6 +1340,9 @@ func TestRulesWithNestedRootFields(t *testing.T) {
 				Event: &types.Event{
 					Data: types.NewPayload(mockCfg, map[string]interface{}{
 						"http": map[string]interface{}{"method": "GET"},
+						"http.request.headers": map[string]interface{}{
+							"User-Agent": "curl",
+						},
 					}),
 				},
 			}
