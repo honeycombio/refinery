@@ -1472,6 +1472,82 @@ func TestEventAndBatchEnvironmentLookupFailure(t *testing.T) {
 	}
 }
 
+type errCollector struct {
+	*collect.MockCollector
+	err error
+}
+
+func (e *errCollector) AddSpan(_ *types.Span) error {
+	return e.err
+}
+
+func (e *errCollector) AddSpanFromPeer(_ *types.Span) error {
+	return e.err
+}
+
+// When the collector queue is full, processEvent returns collect.ErrWouldBlock.
+// The /1/events/ handler should answer with 429 Too Many Requests (matching
+// /1/batch/) instead of 400 "failed to parse event".
+func TestEventCollectorWouldBlock(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		collectErr error
+		wantStatus int
+		wantBody   string
+	}{
+		{
+			name:       "would block",
+			collectErr: collect.ErrWouldBlock,
+			wantStatus: http.StatusTooManyRequests,
+			wantBody:   collect.ErrWouldBlock.Error(),
+		},
+		{
+			name:       "wrapped would block",
+			collectErr: fmt.Errorf("collector busy: %w", collect.ErrWouldBlock),
+			wantStatus: http.StatusTooManyRequests,
+			wantBody:   collect.ErrWouldBlock.Error(),
+		},
+		{
+			name:       "other processEvent error stays 400",
+			collectErr: errors.New("unexpected collector error"),
+			wantStatus: http.StatusBadRequest,
+			wantBody:   ErrReqToEvent.msg,
+		},
+		{
+			name:       "success stays 200",
+			collectErr: nil,
+			wantStatus: http.StatusOK,
+			wantBody:   "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := newBatchRouter(t)
+			router.Collector = &errCollector{
+				MockCollector: collect.NewMockCollector(),
+				err:           tt.collectErr,
+			}
+
+			req, err := http.NewRequest("POST", "/1/events/test-dataset", strings.NewReader(`{"trace.trace_id":"trace-1"}`))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Honeycomb-Team", "test-api-key")
+			req = mux.SetURLVars(req, map[string]string{"datasetName": "test-dataset"})
+
+			w := httptest.NewRecorder()
+			router.event(w, req)
+
+			assert.Equal(t, tt.wantStatus, w.Code)
+			if tt.wantBody != "" {
+				assert.Contains(t, w.Body.String(), tt.wantBody)
+			}
+		})
+	}
+}
+
 func newBatchRouter(t testing.TB) *Router {
 	// Set up mock collector and transmission
 	mockCollector := collect.NewMockCollector()
