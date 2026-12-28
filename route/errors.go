@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 
 	husky "github.com/honeycombio/husky/otlp"
+	"github.com/honeycombio/refinery/collect"
 )
 
 type errorResponse struct {
@@ -43,6 +44,7 @@ var (
 	ErrUpstreamUnavailable = handlerError{nil, "upstream target unavailable", http.StatusServiceUnavailable, true, true}
 	ErrReqToEvent          = handlerError{nil, "failed to parse event", http.StatusBadRequest, false, true}
 	ErrBatchToEvent        = handlerError{nil, "failed to parse event within batch", http.StatusBadRequest, false, true}
+	ErrCollectorWouldBlock = handlerError{nil, collect.ErrWouldBlock.Error(), http.StatusTooManyRequests, false, true}
 	ErrInvalidContentType  = handlerError{nil, husky.ErrInvalidContentType.Message, husky.ErrInvalidContentType.HTTPStatusCode, false, true}
 
 	// These answer an event or batch request whose environment lookup failed,

@@ -474,6 +474,10 @@ func (r *Router) event(w http.ResponseWriter, req *http.Request) {
 	reqID := ctx.Value(types.RequestIDContextKey{})
 	err = r.processEvent(ev, reqID)
 	if err != nil {
+		if errors.Is(err, collect.ErrWouldBlock) {
+			r.handlerReturnWithError(w, ErrCollectorWouldBlock, err)
+			return
+		}
 		r.handlerReturnWithError(w, ErrReqToEvent, err)
 		return
 	}
