@@ -1,6 +1,9 @@
 package peer
 
 import (
+	"slices"
+	"sync"
+
 	"github.com/honeycombio/refinery/config"
 	"github.com/honeycombio/refinery/logger"
 	"github.com/honeycombio/refinery/metrics"
@@ -15,7 +18,11 @@ type FilePeers struct {
 	Done    chan struct{}
 
 	publicAddr string
-	callbacks  []func()
+
+	// mut guards hash and callbacks: config reloads run concurrently with callback registration.
+	mut       sync.Mutex
+	hash      uint64
+	callbacks []func()
 }
 
 // GetPeers returns the list of peers, including the host itself.
@@ -35,10 +42,12 @@ func (p *FilePeers) GetInstanceID() (string, error) {
 }
 
 func (p *FilePeers) RegisterUpdatedPeersCallback(callback func()) {
+	// add the callback to the list first, so that a reload during the call below is not missed
+	p.mut.Lock()
+	p.callbacks = append(p.callbacks, callback)
+	p.mut.Unlock()
 	// whenever registered, call the callback immediately
 	callback()
-	// and also add it to the list of callbacks
-	p.callbacks = append(p.callbacks, callback)
 }
 
 var filePeersMetrics = []metrics.Metadata{
@@ -55,19 +64,27 @@ func (p *FilePeers) Start() (err error) {
 		return err
 	}
 
-	hash := hashList(p.Cfg.GetPeers())
-	p.callbacks = append(p.callbacks, func() {
-		currentHash := hashList(p.Cfg.GetPeers())
-		if currentHash != hash {
-			hash = currentHash
-			// Call the callbacks in a separate goroutine to avoid blocking
-			for _, callback := range p.callbacks {
-				go callback()
-			}
-		}
-	})
+	p.hash = hashList(p.Cfg.GetPeers())
+	p.Cfg.RegisterReloadCallback(func(_, _ string) { p.checkHash() })
 
 	return nil
+}
+
+// checkHash checks the hash of the configured list of peers and calls any registered
+// callbacks in separate goroutines if the hash has changed.
+func (p *FilePeers) checkHash() {
+	p.mut.Lock()
+	newHash := hashList(p.Cfg.GetPeers())
+	var callbacks []func()
+	if newHash != p.hash {
+		p.hash = newHash
+		callbacks = slices.Clone(p.callbacks)
+	}
+	p.mut.Unlock()
+
+	for _, cb := range callbacks {
+		go cb()
+	}
 }
 
 func (p *FilePeers) Ready() error {
