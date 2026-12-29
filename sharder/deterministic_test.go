@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"testing"
+	"time"
 
 	"github.com/honeycombio/refinery/config"
 	"github.com/honeycombio/refinery/internal/peer"
@@ -48,10 +49,48 @@ func TestWhichShard(t *testing.T) {
 	assert.Contains(t, peers, shard.GetAddress(),
 		"should select a peer for a trace")
 
+	self, err := filePeers.GetInstanceID()
+	require.NoError(t, err)
 	config.GetPeersVal = []string{}
 	config.Reload()
-	assert.Equal(t, shard.GetAddress(), sharder.WhichShard(traceID).GetAddress(),
-		"should select the same peer if peer list becomes empty")
+	assert.Eventually(t, func() bool { return sharder.WhichShard(traceID).GetAddress() == self }, time.Second, time.Millisecond,
+		"should select this host if the configured peer list becomes empty")
+}
+
+func TestWhichShardAfterFilePeersReload(t *testing.T) {
+	const oldPeer, newPeer = "http://2.2.2.2:8081", "http://3.3.3.3:8081"
+
+	config := &config.MockConfig{
+		GetPeerListenAddrVal: "127.0.0.1:8081",
+		GetPeersVal:          []string{oldPeer},
+		PeerManagementType:   "file",
+	}
+	filePeers := &peer.FilePeers{Cfg: config, Metrics: &metrics.NullMetrics{}, Logger: &logger.NullLogger{}}
+	require.NoError(t, filePeers.Start())
+
+	sharder := DeterministicSharder{
+		Config: config,
+		Logger: &logger.NullLogger{},
+		Peers:  filePeers,
+	}
+	require.NoError(t, sharder.Start())
+
+	// shardCounts returns how many of a fixed set of traces go to each peer
+	shardCounts := func() map[string]int {
+		counts := make(map[string]int)
+		for i := range 1000 {
+			counts[sharder.WhichShard(fmt.Sprintf("trace-%d", i)).GetAddress()]++
+		}
+		return counts
+	}
+	require.NotZero(t, shardCounts()[oldPeer])
+
+	config.GetPeersVal = []string{newPeer}
+	require.NoError(t, config.Reload())
+
+	assert.Eventually(t, func() bool { return shardCounts()[newPeer] > 0 }, time.Second, time.Millisecond,
+		"the new peer should get traces after the reload")
+	assert.Zero(t, shardCounts()[oldPeer], "the removed peer should not get traces after the reload")
 }
 
 func TestWhichShardAtEdge(t *testing.T) {
@@ -94,10 +133,12 @@ func TestWhichShardAtEdge(t *testing.T) {
 	assert.Contains(t, peers, shard.GetAddress(),
 		"should select a peer for a trace")
 
+	self, err := filePeers.GetInstanceID()
+	require.NoError(t, err)
 	config.GetPeersVal = []string{}
 	config.Reload()
-	assert.Equal(t, shard.GetAddress(), sharder.WhichShard(traceID).GetAddress(),
-		"should select the same peer if peer list becomes empty")
+	assert.Eventually(t, func() bool { return sharder.WhichShard(traceID).GetAddress() == self }, time.Second, time.Millisecond,
+		"should select this host if the configured peer list becomes empty")
 }
 
 // GenID returns a random hex string of length numChars
